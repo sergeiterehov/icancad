@@ -737,6 +737,12 @@ function editModeFor(
   return { editingFeatureId: next, ...closeFreshEdit(state, project) };
 }
 
+/** The feature a gesture has just added to the active model, if any. */
+function addedFeatureId(before: Project, after: Project): string | null {
+  const known = new Set(activeModel(before).features.map((feature) => feature.id));
+  return activeModel(after).features.find((feature) => !known.has(feature.id))?.id ?? null;
+}
+
 // Newly created operations open their settings immediately, exactly like
 // selecting one in the timeline.
 function selectFeatureForEditing(
@@ -954,12 +960,17 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       state.selection,
       state.editingFeatureId,
     );
+    // A gesture that creates an operation (a quick extrude, an array) writes it
+    // in the live document first, so the document has to learn it is fresh:
+    // only then do its settings close what they consume.
+    const created = addedFeatureId(state.project, project);
     set({
       project,
       past: [...state.past, state.project].slice(-HISTORY_LIMIT),
       future: [],
       selection,
       ...reconcileEditMode(state, project, selection),
+      ...(created ? { freshFeatureId: created } : {}),
     });
   },
 
@@ -2593,7 +2604,17 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
   setHistoryEnd: (featureId) => {
     const state = get();
     if (state.editingFeatureId !== null) {
-      set({ ...leaveEditMode(state), ...closeFreshEdit(state, state.project) });
+      // The settings of an operation are shown only while the model is evaluated
+      // in front of it. Moving the cursor takes the operation out of focus, so
+      // it leaves the selection as well: a selected operation is an edited one.
+      const editing = state.editingFeatureId;
+      set({
+        ...leaveEditMode(state),
+        ...closeFreshEdit(state, state.project),
+        selection: state.selection.filter(
+          (item) => !(item.kind === 'feature' && item.id === editing),
+        ),
+      });
     }
     get().apply({ type: 'history/set-end', featureId });
   },

@@ -182,7 +182,10 @@ async function waitForKernelIdle(page: Page) {
             url('/src/stores/kernelStore.ts') ?? '/src/stores/kernelStore.ts'
           );
           const state = kernel.useKernelStore.getState();
-          return state.interactiveReady && !state.tasks.some((task: { key: string | null }) => task.key === 'rebuild');
+          return (
+            state.interactiveReady &&
+            !state.tasks.some((task: { key: string | null }) => task.key === 'rebuild')
+          );
         }),
       { timeout: 120_000 },
     )
@@ -277,7 +280,10 @@ test.describe('ICANCad foundation', () => {
     await page.locator('.timeline-op').first().click();
     await expect(page.locator('.tree-row.preview-added')).toHaveCount(1);
     await expect(carets.first()).toHaveAttribute('aria-pressed', 'true');
-    await expect(carets.last()).toBeDisabled();
+    // Every caret stays usable while the operation is open, the one the model
+    // stands on included: taking it leaves the operation and sets the cursor there.
+    await expect(carets.first()).toBeEnabled();
+    await expect(carets.last()).toBeEnabled();
 
     await expect(page.getByTestId('save-state')).toHaveAttribute('data-state', 'saved');
     await page.reload();
@@ -363,6 +369,124 @@ test.describe('ICANCad foundation', () => {
     await waitForWorkspace(page);
     await page.locator('.timeline-op').first().click();
     await expect(inspector.getByRole('textbox', { name: 'Position X · mm' })).toHaveValue('-15');
+  });
+
+  test('names the object in the 3D menu and renames it from there', async ({ page }) => {
+    await openApp(page);
+    await addBox(page);
+
+    const canvas = page.getByTestId('viewport-canvas');
+    const view = await canvas.boundingBox();
+    // Off the middle of the frame: an isometric box meets three faces at the
+    // point in the middle, and a right click there is nearer an edge than a face.
+    const x = view!.x + view!.width / 2 + 60;
+    const y = view!.y + view!.height / 2 + 10;
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(400);
+    await page.mouse.click(x, y, { button: 'right' });
+
+    // The picture carries no labels, so the menu names the object it is about.
+    const menu = page.getByRole('menu');
+    await expect(menu.locator('[data-menu-id="object-name"]')).toHaveText('Cube');
+    // The first item is what a double click does: the operation behind the face,
+    // named by its own name.
+    await expect(menu.locator('[data-menu-id="open-operation"]')).toHaveText('Cube');
+    // The pencil beside the name is the rename.
+    await menu.getByRole('button', { name: 'Rename' }).click();
+
+    const rename = page.locator('.tree-row').first().getByRole('textbox', { name: 'Rename' });
+    await expect(rename).toBeFocused();
+    await rename.fill('Base plate');
+    await rename.press('Enter');
+    await expect(page.locator('.tree-row').first()).toContainText('Base plate');
+
+    // The menu that is opened next says the new name.
+    await page.mouse.click(x, y, { button: 'right' });
+    await expect(page.getByRole('menu').locator('[data-menu-id="object-name"]')).toHaveText(
+      'Base plate',
+    );
+  });
+
+  test('opens the operation behind the geometry from the 3D menu', async ({ page }) => {
+    await openApp(page);
+    await addBox(page);
+
+    const canvas = page.getByTestId('viewport-canvas');
+    const view = await canvas.boundingBox();
+    const x = view!.x + view!.width / 2 + 60;
+    const y = view!.y + view!.height / 2 + 10;
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(400);
+    await page.mouse.click(x, y, { button: 'right' });
+
+    // The first item is the double click's own action, so the menu is the door
+    // to the operation without leaving the picture.
+    await page.getByRole('menu').locator('[data-menu-id="open-operation"]').click();
+    await expect(
+      page.getByTestId('inspector').getByRole('textbox', { name: 'Width (X) · mm' }),
+    ).toBeVisible();
+    await expect.poll(async () => editingFeatureId(page)).not.toBeNull();
+  });
+
+  test('names the sketch in its 3D menu and renames it from there', async ({ page }) => {
+    await openApp(page);
+    await toolRail(page).getByRole('button', { name: 'Sketch', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'XY plane' }).click();
+    await expect(page.locator('.sketch-overlay')).toBeVisible();
+    await page.waitForTimeout(600);
+    await drawLine(page);
+    await page.getByRole('button', { name: 'Finish sketch', exact: true }).click();
+    await expect(page.locator('.sketch-overlay')).toHaveCount(0);
+    await page.waitForTimeout(800);
+
+    // The curve stands for the sketch its operation made: the menu says which
+    // sketch it is, and offers the name for editing. The camera came back to its
+    // own view, so the curve is asked where it sits on screen instead of being
+    // taken for where it was drawn.
+    const canvas = page.getByTestId('viewport-canvas');
+    const view = await canvas.boundingBox();
+    const curve = await page.evaluate(async () => {
+      const url = (s: string) =>
+        performance
+          .getEntriesByType('resource')
+          .map((entry) => entry.name)
+          .find((name) => name.includes(s));
+      const handle = await import(url('/src/viewport/handle.ts') ?? '/src/viewport/handle.ts');
+      const doc = await import(
+        url('/src/stores/documentStore.ts') ?? '/src/stores/documentStore.ts'
+      );
+      const planes = await import(
+        url('/src/sketch/sectionPlane.ts') ?? '/src/sketch/sectionPlane.ts'
+      );
+      const store = doc.useDocumentStore.getState();
+      const model = store.project.superObjects.find(
+        (candidate: { id: string }) => candidate.id === store.project.activeSuperObjectId,
+      ) as {
+        features: {
+          type: string;
+          entities: { type: string; x1: number; y1: number; x2: number; y2: number }[];
+        }[];
+      };
+      const sketch = model.features.find((feature) => feature.type === 'sketch')!;
+      const line = sketch.entities.find((entity) => entity.type === 'line')!;
+      const frame = planes.computeSketchFrame(sketch);
+      return handle
+        .getViewport()!
+        .projectSketchPoint(frame, [(line.x1 + line.x2) / 2, (line.y1 + line.y2) / 2])!;
+    });
+    await page.mouse.click(view!.x + curve.x, view!.y + curve.y, { button: 'right' });
+    const menu = page.getByRole('menu');
+    await expect(menu.locator('[data-menu-id="object-name"]')).toHaveText('Sketch');
+    // The curve stands for the sketch, so its first item opens the sketch too.
+    await expect(menu.locator('[data-menu-id="open-operation"]')).toHaveText('Sketch');
+    // The pencil beside the name renames the sketch.
+    await menu.getByRole('button', { name: 'Rename' }).click();
+
+    const rename = page.locator('.tree-row').first().getByRole('textbox', { name: 'Rename' });
+    await expect(rename).toBeFocused();
+    await rename.fill('Profile');
+    await rename.press('Enter');
+    await expect(page.locator('.tree-row').first()).toContainText('Profile');
   });
 
   test('leads a face back to the operation that made it', async ({ page }) => {
@@ -678,9 +802,9 @@ test.describe('ICANCad foundation', () => {
     await toolRail(page).getByRole('button', { name: 'Section', exact: true }).click();
     const planes = page.locator('.section-plane');
     await expect(planes).toHaveCount(1);
-    await expect(
-      planes.first().getByRole('button', { name: 'Plane along Y axis' }),
-    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(planes.first().getByRole('combobox', { name: 'Plane orientation' })).toHaveValue(
+      'y',
+    );
 
     const offset = planes.first().getByRole('textbox', { name: 'Offset' });
     await offset.fill('5');
@@ -689,9 +813,8 @@ test.describe('ICANCad foundation', () => {
 
     await page.getByRole('button', { name: 'Add plane' }).click();
     await expect(planes).toHaveCount(2);
-    await expect(planes.nth(1).getByRole('button', { name: 'Plane along X axis' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
+    await expect(planes.nth(1).getByRole('combobox', { name: 'Plane orientation' })).toHaveValue(
+      'x',
     );
 
     await planes.nth(1).getByRole('button', { name: 'Hide plane' }).click();
@@ -761,7 +884,7 @@ test.describe('ICANCad foundation', () => {
     // section was hiding is back and a click there picks its face.
     const plane = page.locator('.section-plane').first();
     const picker = page.getByTestId('section-face-picker');
-    await plane.getByRole('button', { name: 'Plane on a face' }).click();
+    await plane.getByRole('combobox', { name: 'Plane orientation' }).selectOption('face');
     await expect(picker).toHaveAttribute('data-active', 'true');
     await page.waitForTimeout(600);
     await page.mouse.click(centerX - 60, centerY);
@@ -779,7 +902,7 @@ test.describe('ICANCad foundation', () => {
     await expect(picker).toHaveCount(0);
 
     // The face tab brings up the picker and starts the pick by itself.
-    await plane.getByRole('button', { name: 'Plane on a face' }).click();
+    await plane.getByRole('combobox', { name: 'Plane orientation' }).selectOption('face');
     await expect(picker).toBeVisible();
     await expect(picker).toHaveAttribute('data-active', 'true');
 
@@ -790,8 +913,12 @@ test.describe('ICANCad foundation', () => {
     await expect(picker).not.toHaveAttribute('data-active', 'true');
     await expect(picker).not.toHaveAttribute('data-invalid', 'true');
 
-    // The offset now runs into the body from the picked face.
+    // A face section starts a millimetre inside the material, so the cut is a
+    // cut rather than the face itself.
     const offset = plane.getByRole('textbox', { name: 'Offset' });
+    await expect(offset).toHaveValue('1');
+
+    // The offset now runs into the body from the picked face.
     await offset.fill('8');
     await offset.press('Enter');
     await expect(offset).toHaveValue('8');
@@ -803,13 +930,11 @@ test.describe('ICANCad foundation', () => {
     await expect(invert).toHaveAttribute('data-active', 'true');
     await expect(page.getByTestId('save-state')).toHaveAttribute('data-state', 'saved');
 
-    // An axis tab drops the face link, so the picker goes away again.
-    await plane.getByRole('button', { name: 'Plane along Z axis' }).click();
+    // The cross drops the face and the face mode with it: the picker gives its
+    // room back to the dropdown, which stands on plane X again.
+    await picker.locator('.picker-field-clear').click();
     await expect(picker).toHaveCount(0);
-    await expect(plane.getByRole('button', { name: 'Plane along Z axis' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(plane.getByRole('combobox', { name: 'Plane orientation' })).toHaveValue('x');
   });
 
   test('imports OBJ meshes', async ({ page }) => {
@@ -872,9 +997,11 @@ test.describe('ICANCad foundation', () => {
     // The STEP asset has to survive a reload and rebuild the same body.
     await expect(page.getByTestId('save-state')).toHaveAttribute('data-state', 'saved');
     await page.reload();
-    await expect(page.getByTestId('left').getByRole('button', { name: /^FusionPart/ })).toBeVisible({
-      timeout: 120_000,
-    });
+    await expect(page.getByTestId('left').getByRole('button', { name: /^FusionPart/ })).toBeVisible(
+      {
+        timeout: 120_000,
+      },
+    );
   });
 
   test('animates navigation cube edge views', async ({ page }) => {
@@ -2031,10 +2158,7 @@ test.describe('ICANCad foundation', () => {
       const next = await model.applyConstraintAction(feature, {
         key: 'point-on-circle',
         type: 'point-on-circle',
-        refs: [
-          { entityId: 'arc', pointIndex: 0 },
-          { entityId: 'circle' },
-        ],
+        refs: [{ entityId: 'arc', pointIndex: 0 }, { entityId: 'circle' }],
       });
       const arc = next.feature.entities.find((entity: { id: string }) => entity.id === 'arc');
       return { types: next.feature.constraints.map((item: { type: string }) => item.type), arc };
@@ -2043,7 +2167,8 @@ test.describe('ICANCad foundation', () => {
     expect(Math.hypot(applied.arc.cx, applied.arc.cy)).toBeCloseTo(20, 2);
     await expect(page.locator('.toast')).toHaveCount(0);
   });
-  test('undoes geometry together with automatic constraints', async ({ page }) => {    await openApp(page);
+  test('undoes geometry together with automatic constraints', async ({ page }) => {
+    await openApp(page);
     await toolRail(page).getByRole('button', { name: 'Sketch', exact: true }).click();
     await page.getByRole('menuitem', { name: 'XY plane' }).click();
     await expect(page.locator('.sketch-overlay')).toBeVisible();
@@ -2109,6 +2234,30 @@ test.describe('ICANCad foundation', () => {
     await expect(page.locator('.timeline-caret').first()).toBeEnabled();
     await expect(page.locator('.tree-row')).toHaveCount(2);
   });
+  test('leaves the edited operation when a timeline caret is taken', async ({ page }) => {
+    await openApp(page);
+    await addBox(page);
+    const timeline = page.locator('.panel.timeline-panel');
+
+    // Opening the operation puts the model at its input, and the strip is in an
+    // edit state — but a caret that leads elsewhere is still a way there.
+    await page.locator('.timeline-op').first().click();
+    await expect.poll(async () => editingFeatureId(page)).not.toBeNull();
+    await expect(timeline).toHaveAttribute('data-locked', 'true');
+    // The caret in front of the operation is the one that sets the cursor there.
+    const before = page.locator('.timeline-caret').first();
+    await expect(before).toBeEnabled();
+
+    await before.click();
+    await expect.poll(async () => editingFeatureId(page)).toBeNull();
+    // The settings belong to the focus: with the cursor elsewhere the operation
+    // is not selected either, and the inspector speaks about the model.
+    await expect(page.locator('.timeline-op.selected')).toHaveCount(0);
+    await expect(inspectorTitle(page)).toHaveText(/model/i);
+    // The cursor stands in front of the box, so the box is not in the model.
+    await expect(page.locator('.tree-row')).toHaveCount(0);
+  });
+
   test('fits the camera to the sketch and refits when switching sketches', async ({ page }) => {
     await openApp(page);
     const cube = page.getByTestId('nav-cube');
@@ -2785,7 +2934,9 @@ test.describe('ICANCad foundation', () => {
     const barrier = carets.nth(2);
     await expect(barrier).toHaveClass(/active/);
     await expect(barrier).toHaveClass(/error/);
-    await expect(barrier).toBeDisabled();
+    // Standing on the failure's own place is not moving past it: the caret is
+    // taken like any other, and it leaves the operation being configured.
+    await expect(barrier).toBeEnabled();
     const blocked = carets.nth(3);
     await expect(blocked).toHaveAttribute('aria-label', 'Cannot move past the failed operation');
     await expect(blocked).toBeDisabled();

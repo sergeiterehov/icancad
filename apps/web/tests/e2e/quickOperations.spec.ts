@@ -34,7 +34,6 @@ async function editingFeatureId(page: Page): Promise<string | null> {
   });
 }
 
-
 /** Wait until the final rebuild after leaving an operation has published. */
 async function waitForKernelIdle(page: Page) {
   // A rebuild is scheduled by a short debounce; give it time to claim the
@@ -53,7 +52,10 @@ async function waitForKernelIdle(page: Page) {
             url('/src/stores/kernelStore.ts') ?? '/src/stores/kernelStore.ts'
           );
           const state = kernel.useKernelStore.getState();
-          return state.interactiveReady && !state.tasks.some((task: { key: string | null }) => task.key === 'rebuild');
+          return (
+            state.interactiveReady &&
+            !state.tasks.some((task: { key: string | null }) => task.key === 'rebuild')
+          );
         }),
       { timeout: 120_000 },
     )
@@ -476,6 +478,48 @@ test.describe('quick operations', () => {
     const handles = await handleScreens(page);
     expect(handles).toHaveLength(1);
     expect(handles[0]?.id.startsWith('edge-treatment:')).toBe(true);
+  });
+
+  test('hides the sketch a quick extrude has consumed', async ({ page }) => {
+    await openApp(page);
+    const tools = page.getByRole('navigation', { name: 'Tools' });
+    const canvas = page.getByTestId('viewport-canvas');
+    const box = await canvas.boundingBox();
+
+    await tools.getByRole('button', { name: 'Sketch', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'XY plane' }).click();
+    await expect(page.locator('.sketch-overlay')).toBeVisible();
+    await page.waitForTimeout(600);
+    await page.getByRole('button', { name: 'Line', exact: true }).click();
+    const corners: [number, number][] = [
+      [400, 250],
+      [620, 250],
+      [620, 420],
+      [400, 420],
+    ];
+    for (let index = 0; index < corners.length; index += 1) {
+      const start = corners[index]!;
+      const end = corners[(index + 1) % corners.length]!;
+      await page.mouse.click(box!.x + start[0], box!.y + start[1]);
+      await page.waitForTimeout(320);
+      await page.mouse.click(box!.x + end[0], box!.y + end[1]);
+      await page.waitForTimeout(320);
+    }
+    await page.getByRole('button', { name: 'Finish sketch', exact: true }).click();
+    await expect(page.locator('.sketch-overlay')).toHaveCount(0);
+
+    const row = page.locator('.tree-row').first();
+    await expect(row.getByRole('button', { name: 'Hide' })).toBeVisible();
+    await row.locator('.tree-main').click();
+    await expect.poll(async () => (await handleScreens(page)).length).toBe(1);
+    await dragHandle(page, 1, 60);
+    await expect(page.locator('.timeline-op')).toHaveCount(2);
+
+    // The operation a gesture has just created is as fresh as one made from the
+    // toolbar: closing it hides the sketch it consumes completely.
+    await commitOperation(page);
+    await expect(row.getByRole('button', { name: 'Show' })).toBeVisible();
+    await expect(row.getByRole('button', { name: 'Hide' })).toHaveCount(0);
   });
 
   test('offers a handle for a selected sketch only while it is visible', async ({ page }) => {

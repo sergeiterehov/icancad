@@ -444,6 +444,48 @@ describe('object metadata', () => {
   });
 });
 
+describe('section planes in the file', () => {
+  it('keeps the turn of a plane and forgets an absent one', () => {
+    const project = createProject();
+    const model = activeModel(project);
+    const withPlanes: Project = {
+      ...project,
+      superObjects: project.superObjects.map((candidate) =>
+        candidate.id === model.id && candidate.type === 'model'
+          ? {
+              ...candidate,
+              view: {
+                sectionPlanes: [
+                  {
+                    id: 'section-1',
+                    name: 'Plane 1',
+                    origin: [0, 0, 0],
+                    normal: [0, 0, 1],
+                    offset: 4,
+                    visible: true,
+                    rotation: [0, 30, 0],
+                  },
+                  {
+                    id: 'section-2',
+                    name: 'Plane 2',
+                    origin: [0, 0, 0],
+                    normal: [1, 0, 0],
+                    offset: 0,
+                    visible: false,
+                  },
+                ],
+              },
+            }
+          : candidate,
+      ),
+    };
+    const parsed = parseProject(JSON.parse(JSON.stringify(withPlanes)));
+    const [turned, plain] = modelOf(parsed).view.sectionPlanes;
+    expect(turned?.rotation).toEqual([0, 30, 0]);
+    expect(plain).not.toHaveProperty('rotation');
+  });
+});
+
 describe('history validation', () => {
   it('rejects a feature that depends on a later feature', () => {
     const project = createProject();
@@ -636,9 +678,7 @@ describe('project serialization', () => {
       suppressed: false,
       type: 'shell',
       bodyIds: [bodyId],
-      removeFaces: [
-        { bodyId, name: 'feat_box/+z', normal: [0, 0, 1], origin: [10, 5, 5] },
-      ],
+      removeFaces: [{ bodyId, name: 'feat_box/+z', normal: [0, 0, 1], origin: [10, 5, 5] }],
       thickness: 1,
       offset: 0,
       direction: 'inward',

@@ -15,6 +15,7 @@ import {
   type SketchRotationAngles,
 } from '@icancad/sketch';
 import { faceIdByName } from '../kernel/topologyLookup';
+import { rotatePoint, transformRotation } from '../kernel/transformPlacement';
 import { isPlanarFace } from '../viewport/planarFace';
 
 export const SKETCH_SECTION_ID = '__sketch-plane__';
@@ -360,6 +361,11 @@ export function sectionPlaneActive(plane: SectionPlane): boolean {
   return plane.face !== null;
 }
 
+/** Whether the plane carries a turn of its own on top of its axis or face pose. */
+export function hasSectionRotation(plane: SectionPlane): boolean {
+  return plane.rotation?.some((angle) => angle !== 0) ?? false;
+}
+
 /**
  * A face-bound section keeps the material behind the picked face, so its normal
  * points into the body and the offset cuts deeper. The pose stored in the
@@ -371,12 +377,15 @@ export function resolveSectionPlane(
 ): ResolvedSectionPlane {
   const frame = plane.face ? sectionFaceFrame(meshes[plane.face.bodyId], plane.face.name) : null;
   const base = frame ? flipNormal(frame.normal) : plane.normal;
+  // A turned plane keeps its origin — the face middle or the datum point — and
+  // takes the turn on top of the pose it was given.
+  const turned = plane.rotation ? rotatePoint(transformRotation(plane.rotation), base) : base;
   // Inverting swaps which side survives without moving the plane, so the offset
   // runs the other way as well.
   return {
     ...plane,
     origin: frame?.origin ?? plane.origin,
-    normal: plane.inverted ? flipNormal(base) : base,
+    normal: plane.inverted ? flipNormal(turned) : turned,
     offset: plane.inverted && plane.offset !== 0 ? -plane.offset : plane.offset,
     faceLinked: frame !== null,
   };

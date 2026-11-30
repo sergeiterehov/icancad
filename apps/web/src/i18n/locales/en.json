@@ -422,7 +422,12 @@
     "selectFace": "Select face",
     "invert": "Flip cut direction",
     "remove": "Remove plane",
-    "offset": "Offset"
+    "offset": "Offset",
+    "rotate": "Turn the plane",
+    "resetRotation": "Reset the turn",
+    "showHandles": "Show plane handles",
+    "hideHandles": "Hide plane handles",
+    "faceShort": "Face"
   },
   "elements": {
     "title": "Visible elements",

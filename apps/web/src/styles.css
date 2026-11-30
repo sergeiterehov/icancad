@@ -1186,6 +1186,12 @@ html[data-pointer='finger'] .tree-row .tree-eye {
   opacity: 1;
 }
 
+/* A picker asked for its cross from the start — a section on a face — keeps it
+   on screen: it is the only way back to a plane of the axes. */
+.picker-field[data-always-clear='true'] .picker-field-clear {
+  opacity: 1;
+}
+
 .picker-field-clear:hover {
   background: var(--panel-3);
   color: var(--text);
@@ -1970,12 +1976,10 @@ html[data-pointer='finger'] .tree-row .tree-eye {
   cursor: pointer;
 }
 
+/* A caret that cannot be taken reads as such on its own: the sketch editor
+   shuts them, and so does a position behind a failed operation. */
 .timeline-caret:disabled {
   cursor: default;
-  opacity: 0.4;
-}
-
-.timeline-panel[data-locked='true'] .timeline-caret:not(.active) {
   opacity: 0.18;
 }
 
@@ -2620,9 +2624,14 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   width: 100%;
 }
 
+.context-menu-entry > .context-menu-action-tip {
+  /* The row takes the room; the button keeps the square it was given. */
+  flex: 0 0 auto;
+}
+
 .context-menu-action {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   margin-right: 2px;
   display: inline-flex;
   align-items: center;
@@ -2634,6 +2643,11 @@ button.selection-item.sketch-entity-row[data-active='true'] {
 }
 
 .context-menu-action:hover {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.context-menu-action.danger:hover {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger);
 }
@@ -3004,12 +3018,20 @@ button.selection-item.sketch-entity-row[data-active='true'] {
 
 .section-plane {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
   padding: 4px 5px;
   border-radius: 8px;
   background: var(--panel-2);
+}
+
+/* A hidden plane keeps only its eye and its bin usable: the rest of the row is
+   there to be read, not worked. */
+.section-plane[data-hidden='true'] .section-select,
+.section-plane[data-hidden='true'] .section-offset,
+.section-plane[data-hidden='true'] .section-face {
+  opacity: 0.45;
 }
 
 .section-plane > .tooltip-anchor {
@@ -3032,57 +3054,25 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   user-select: none;
 }
 
-.section-axis {
-  display: flex;
-  gap: 1px;
-  height: 26px;
-  padding: 1px;
-  border-radius: 5px;
-  background: var(--panel);
-}
-
-.section-axis button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  padding: 0 4px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.section-axis button:hover {
-  color: var(--text);
-}
-
-.section-axis button[data-active='true'] {
-  background: var(--panel-3);
-  color: var(--text);
-}
-
+/* The plane picker takes the room the dropdown would have had, and a share of
+   what the narrower dropdown left, so a face's name is readable. */
 .section-face {
-  /* The picker needs a full row of its own; `order` keeps it between the axis
-     tabs and the offset in the reading order. */
-  order: 1;
-  flex: 1 0 100%;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 96px;
 }
 
 .section-face .picker-field {
   height: 26px;
   padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: var(--panel);
   font-size: 11.5px;
 }
 
 .section-offset {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: 62px;
 }
 
 .section-offset > .tooltip-anchor {
@@ -3120,6 +3110,21 @@ button.selection-item.sketch-entity-row[data-active='true'] {
 
 .section-plane .section-invert:hover:not(:disabled) {
   background: var(--panel-3);
+}
+
+/* The plane picker of a section is a dropdown, not a labelled field: it is as
+   narrow as its letters, and it sits on the same backing as the offset input
+   rather than carrying a frame of its own. */
+.section-select {
+  flex: 0 0 auto;
+  width: 52px;
+  height: 26px;
+  padding: 0 18px 0 6px;
+  border: none;
+  border-radius: 5px;
+  background-color: var(--panel);
+  background-position: right 4px center;
+  font-size: 11px;
 }
 
 .sketch-overlay {

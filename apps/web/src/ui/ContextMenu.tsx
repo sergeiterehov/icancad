@@ -27,8 +27,11 @@ export type ContextMenuItem =
       checked?: boolean;
       /** Keeps the menu open, so a checked item can be switched again at once. */
       keepOpen?: boolean;
-      /** A trailing icon action on the row, such as deleting a list entry. */
-      action?: { label: string; icon: ReactNode; onSelect: () => void };
+      /**
+       * A trailing icon action on the row, such as renaming an entry. It is a
+       * plain icon button unless it destroys something, which says so.
+       */
+      action?: { label: string; icon: ReactNode; onSelect: () => void; danger?: boolean };
       onSelect: () => void;
     }
   | {
@@ -187,6 +190,7 @@ function MenuButton({ item, onSelect }: { item: MenuActionItem; onSelect: () => 
       role="menuitem"
       aria-label={item.ariaLabel}
       disabled={item.disabled}
+      data-menu-id={item.id}
       className={clsx('context-menu-item', item.danger && 'danger')}
       onClick={() => {
         // A checked item is switched over and over, so its menu stays open.
@@ -220,11 +224,11 @@ function MenuButton({ item, onSelect }: { item: MenuActionItem; onSelect: () => 
   return (
     <div className="context-menu-entry">
       {entry}
-      <Tooltip content={action.label}>
+      <Tooltip content={action.label} className="context-menu-action-tip">
         <button
           type="button"
           aria-label={action.label}
-          className="context-menu-action"
+          className={clsx('context-menu-action', action.danger && 'danger')}
           onClick={(event) => {
             event.stopPropagation();
             close();

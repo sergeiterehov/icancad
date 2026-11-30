@@ -1,5 +1,5 @@
 import type { TessellationResult } from '@icancad/kernel';
-import { House, Eye, Rotate3d, ScanBox, ScanSquare } from 'lucide-react';
+import { House, Eye, Pencil, Rotate3d, ScanBox, ScanSquare } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { retryKernel } from '../kernel/client';
@@ -22,6 +22,7 @@ import {
   type Vec3,
 } from '@icancad/model';
 import { faceFrame, sketchTopology } from '@icancad/sketch';
+import { sectionHandles } from '../quick/sectionHandles';
 import { constraintsGeometryIds } from '../sketch/constraintModel';
 import { problemGeometryIds } from '../sketch/problems';
 import { sketchHasFormulaError } from '../sketch/resolvedConstraints';
@@ -64,6 +65,7 @@ import {
   transformMenuItem,
   visibilityMenuItem,
 } from '../ui/objectMenu';
+import { FeatureIcon } from '../ui/featureIcons';
 import { SkeletonStage } from '../ui/Skeleton';
 import { GeometryTooltip } from '../ui/GeometryTooltip';
 import { Tooltip } from '../ui/Tooltip';
@@ -98,7 +100,7 @@ import { fixedPointIds } from '../sketch/fixedPoints';
 import { bodyEdgeAxisRef } from '../sketch/revolveAxis';
 import { formatNumber } from '../ui/format';
 import { SceneController, type SceneBody } from './SceneController';
-import { featureOfHit, featureOfPick } from './featurePick';
+import { doubleClickOperation, featureOfHit, featureOfPick } from './featurePick';
 import { isKeylessPointer } from './inputProfile';
 import { emptyTapClearsSelection, resolveSelectionHit } from './selectionPick';
 import { SketchAnnotations } from './SketchAnnotations';
@@ -335,6 +337,7 @@ export function Viewport() {
   );
   const sectionPlanes = project.view.sectionPlanes;
   const sectionEnabled = useUiStore((state) => state.sectionEnabled);
+  const sectionHandlesVisible = useUiStore((state) => state.sectionHandlesVisible);
   const activeSketchId = useUiStore((state) => state.activeSketchId);
   const activeSketchReady = useUiStore((state) => state.activeSketchReady);
   const sketchTool = useUiStore((state) => state.sketchTool);
@@ -517,9 +520,39 @@ export function Viewport() {
       preview,
     ],
   );
+  // An operation being configured owns the grips in the view: its handles and a
+  // section's would stand in the same place and take the pointer from each other.
+  const operationSelected = selection.some((item) => item.kind === 'feature');
+  // Sections bring their own grips: the arrow slides the cut, the rings tilt the
+  // plane. They are view state, so they live beside the operation handles rather
+  // than among them.
+  const sectionHandleList = useMemo(
+    () =>
+      sectionEnabled && sectionHandlesVisible && !activeSketchId && !operationSelected
+        ? sectionHandles({
+            planes: sectionPlanes,
+            meshes,
+            offsetLabel: t('section.offset'),
+            rotateLabel: t('section.rotate'),
+          })
+        : [],
+    [
+      sectionEnabled,
+      sectionHandlesVisible,
+      activeSketchId,
+      operationSelected,
+      sectionPlanes,
+      meshes,
+      t,
+    ],
+  );
+  const handleList = useMemo(
+    () => [...operationHandleList, ...sectionHandleList],
+    [operationHandleList, sectionHandleList],
+  );
   const handles = useMemo(
     () =>
-      operationHandleList.map((handle) => ({
+      handleList.map((handle) => ({
         id: handle.id,
         origin: handle.origin,
         direction: handle.direction,
@@ -543,7 +576,7 @@ export function Viewport() {
         // first copy as soon as the path bends.
         ...(handle.trail ? { trail: handle.trail } : {}),
       })),
-    [operationHandleList],
+    [handleList],
   );
 
   const activeSketch = activeSketchId
@@ -581,8 +614,8 @@ export function Viewport() {
   const openMenuRef = useRef(openMenu);
   openMenuRef.current = openMenu;
   const quickDragRef = useRef<OperationHandleDrag | null>(null);
-  const handlesRef = useRef<OperationHandle[]>(operationHandleList);
-  handlesRef.current = operationHandleList;
+  const handlesRef = useRef<OperationHandle[]>(handleList);
+  handlesRef.current = handleList;
   const [quickChip, setQuickChip] = useState<{
     x: number;
     y: number;
@@ -764,9 +797,12 @@ export function Viewport() {
                     face: { bodyId: pick.bodyId, name: faceName },
                     origin: frame.origin,
                     // The material behind the face is what stays, so the plane
-                    // looks into the body and the offset cuts deeper.
+                    // looks into the body and the offset cuts deeper. A
+                    // millimetre in shows the cut as a cut instead of an empty
+                    // silhouette, and a turn of the old pose does not follow.
                     normal: flipNormal(frame.normal),
-                    offset: 0,
+                    offset: 1,
+                    rotation: undefined,
                   }
                 : candidate,
             ),
@@ -1015,7 +1051,7 @@ export function Viewport() {
         const object =
           pick.kind === 'sketch-edge'
             ? { kind: 'sketch' as const, id: pick.sketchId }
-            : pick.kind === 'body-face'
+            : pick.kind === 'body-face' || pick.kind === 'body-edge' || pick.kind === 'body-vertex'
               ? { kind: 'body' as const, id: pick.bodyId }
               : pick.kind === 'body' || pick.kind === 'mesh'
                 ? { kind: pick.kind, id: pick.id }
@@ -1032,6 +1068,43 @@ export function Viewport() {
         // clicked object, or on the whole selection when it includes that object.
         const targets = objectMenuTargets(project, store.selection, object);
         const items: ContextMenuItem[] = [];
+        // What a double click does comes first: the operation behind the
+        // geometry is the reason the user opens this menu most often, and its
+        // own name says which one it is without a second word.
+        const operationId = doubleClickOperation(pick, useKernelStore.getState(), project);
+        const operation = operationId
+          ? project.features.find((feature) => feature.id === operationId)
+          : undefined;
+        if (operation) {
+          items.push({
+            id: 'open-operation',
+            label: operation.name,
+            icon: <FeatureIcon feature={operation} />,
+            onSelect: () =>
+              useDocumentStore.getState().select({ kind: 'feature', id: operation.id }),
+          });
+          items.push({ id: 'operation-separator', separator: true });
+        }
+        // The model is unlabelled in the picture, so the menu names the object
+        // it is about; the pencil beside the name renames it in the tree.
+        const only = targets.length === 1 ? targets[0] : undefined;
+        if (only) {
+          items.push({
+            id: 'object-name',
+            label: only.name,
+            action: {
+              label: labels('context.rename'),
+              icon: <Pencil size={13} />,
+              onSelect: () => {
+                const ui = useUiStore.getState();
+                ui.setLeftDockOpen(true);
+                ui.setRenamingObjectId(only.id);
+              },
+            },
+            onSelect: () => useDocumentStore.getState().select({ kind: only.kind, id: only.id }),
+          });
+          items.push({ id: 'name-separator', separator: true });
+        }
         const color = colorMenuItem(targets, labels('context.color'));
         if (color) items.push(color);
         const visibility = visibilityMenuItem(targets, {
@@ -1090,21 +1163,15 @@ export function Viewport() {
           if (isKeylessPointer(pointerType)) store.select(null);
           return;
         }
-        const project = activeModel(store.project);
-        const kernel = useKernelStore.getState();
-        const featureId =
-          pick.kind === 'body-face'
-            ? // The face itself knows which operation made it: a boolean keeps
-              // the faces it does not touch, so an untouched face still leads to
-              // the operation that first created it.
-              (kernel.faceOperations[pick.bodyId]?.[Number(pick.faceId)] ??
-              kernel.bodyOperations[pick.bodyId] ??
-              project.bodies.find((body) => body.id === pick.bodyId)?.createdBy)
-            : pick.kind === 'face'
-              ? pick.sketchId
-              : undefined;
+        // The face knows which operation made it: a boolean keeps the faces it
+        // does not touch, so an untouched face still leads to the operation
+        // that first created it.
+        const featureId = doubleClickOperation(
+          pick,
+          useKernelStore.getState(),
+          activeModel(store.project),
+        );
         if (!featureId) return;
-        if (!project.features.some((feature) => feature.id === featureId)) return;
         store.select({ kind: 'feature', id: featureId });
       },
       {

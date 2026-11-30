@@ -97,6 +97,20 @@ interface UiState {
   setInputPreference: (preference: InputPreference) => void;
   /** The project structure is open; the model dock stays while it is. */
   modelListExpanded: boolean;
+  /**
+   * Object whose name the tree is editing, keyed by the object id (a body or
+   * mesh) or the sketch feature id. Any menu can open it, so a rename is not a
+   * double click the user has to remember.
+   */
+  renamingObjectId: string | null;
+  setRenamingObjectId: (id: string | null) => void;
+  /**
+   * A panel asked to show itself and step back again once the pointer proves to
+   * be elsewhere: the same look a hover gives it, without waiting for a hover.
+   * The id changes on every request, so two in a row are two requests.
+   */
+  dockPeek: { side: 'left' | 'right'; id: number } | null;
+  peekDock: (side: 'left' | 'right') => void;
   setLeftDockOpen: (open: boolean) => void;
   setRightDockOpen: (open: boolean) => void;
   setLeftDockShown: (shown: boolean) => void;
@@ -145,6 +159,13 @@ interface UiState {
   /** Face pick started from the sketch tool: open the editor after a pick. */
   sketchPlanePickThenEdit: string | null;
   sectionEnabled: boolean;
+  /**
+   * Whether section planes show their handles in the view. A session setting:
+   * switching sections off and on keeps it, and the first plane after none at
+   * all brings the handles back.
+   */
+  sectionHandlesVisible: boolean;
+  setSectionHandlesVisible: (visible: boolean) => void;
   sketchSectionEnabled: boolean;
   activeSketchId: string | null;
   /** False while the rebuild for the sketch's timeline position is running. */
@@ -343,7 +364,7 @@ function loadOrbitStyle(): OrbitStyle {
 const NARROW_LAYOUT = matchesNarrowLayout();
 const INITIAL_PINNED_PANELS = loadPinnedPanels();
 
-export const useUiStore = create<UiState>((set) => ({
+export const useUiStore = create<UiState>((set, get) => ({
   toast: null,
   deleteRequest: null,
   projectDeleteRequest: null,
@@ -393,6 +414,8 @@ export const useUiStore = create<UiState>((set) => ({
       return { viewElements };
     }),
   modelListExpanded: false,
+  renamingObjectId: null,
+  dockPeek: null,
   setLeftDockOpen: (leftDockOpen) => set({ leftDockOpen }),
   setRightDockOpen: (rightDockOpen) => set({ rightDockOpen }),
   setLeftDockShown: (leftDockShown) =>
@@ -416,6 +439,9 @@ export const useUiStore = create<UiState>((set) => ({
     set({ pinnedPanels });
   },
   setModelListExpanded: (modelListExpanded) => set({ modelListExpanded }),
+  setRenamingObjectId: (renamingObjectId) => set({ renamingObjectId }),
+  peekDock: (side) =>
+    set((state) => ({ dockPeek: { side, id: (state.dockPeek?.id ?? 0) + 1 } })),
   requestProjectDelete: (projectDeleteRequest) => set({ projectDeleteRequest }),
   cancelProjectDelete: () => set({ projectDeleteRequest: null }),
   requestModelDelete: (modelDeleteRequest) => set({ modelDeleteRequest }),
@@ -439,6 +465,7 @@ export const useUiStore = create<UiState>((set) => ({
   pickingArrayPath: null,
   sketchPlanePickThenEdit: null,
   sectionEnabled: loadSectionEnabled(),
+  sectionHandlesVisible: true,
   sketchSectionEnabled: true,
   activeSketchId: null,
   activeSketchReady: true,
@@ -598,7 +625,12 @@ export const useUiStore = create<UiState>((set) => ({
       pickingSectionFace: sectionEnabled ? state.pickingSectionFace : null,
       // Turning sections on shows the sketch plane by default.
       sketchSectionEnabled: sectionEnabled ? true : state.sketchSectionEnabled,
+      // The sections live in the inspector, so turning them on brings it out
+      // the way a hover would, and it steps back on its own afterwards.
+      ...(sectionEnabled ? { rightDockOpen: true } : {}),
     }));
+    if (sectionEnabled) get().peekDock('right');
   },
+  setSectionHandlesVisible: (sectionHandlesVisible) => set({ sectionHandlesVisible }),
   setSketchSectionEnabled: (sketchSectionEnabled) => set({ sketchSectionEnabled }),
 }));

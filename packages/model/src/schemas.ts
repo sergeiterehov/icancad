@@ -632,6 +632,7 @@ const sectionPlane = z.object({
   visible: z.boolean(),
   face: z.object({ bodyId: z.string().min(1), name: z.string().min(1) }).nullish(),
   inverted: z.boolean().optional(),
+  rotation: vec3.optional(),
 });
 
 const viewState = z.object({

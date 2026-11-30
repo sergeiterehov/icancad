@@ -786,6 +786,11 @@ export interface SectionPlane {
   face?: SectionFaceRef | null;
   /** Cut away the side the normal points to instead of the one behind it. */
   inverted?: boolean;
+  /**
+   * Turn of the plane about its own origin, in degrees around X, Y and Z, on
+   * top of the axis or face pose. Absent means the plane is not turned.
+   */
+  rotation?: Vec3;
 }
 
 /**

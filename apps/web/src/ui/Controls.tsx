@@ -583,6 +583,8 @@ export function ObjectPickerField({
   clearLabel,
   testId,
   compact = false,
+  disabled = false,
+  alwaysClear = false,
 }: {
   label: string;
   value?: string;
@@ -598,9 +600,12 @@ export function ObjectPickerField({
   testId?: string;
   /** Sits in a row of controls instead of a labelled form field. */
   compact?: boolean;
+  disabled?: boolean;
+  /** Shows the clear cross even when nothing is picked yet. */
+  alwaysClear?: boolean;
 }) {
   const openMenu = useContextMenuStore((state) => state.open);
-  const clear = value ? onClear : undefined;
+  const clear = disabled ? undefined : value || alwaysClear ? onClear : undefined;
   const button = (
     <button
       type="button"
@@ -609,6 +614,8 @@ export function ObjectPickerField({
       data-active={active ? 'true' : undefined}
       data-invalid={invalid ? 'true' : undefined}
       data-testid={testId}
+      data-always-clear={alwaysClear ? 'true' : undefined}
+      disabled={disabled}
       onClick={onClick}
       // A single picker holds one object: Delete and Backspace drop it, and the
       // context menu offers the same thing for a mouse.
@@ -801,6 +808,7 @@ export function NumberField({
   suffix,
   trailing,
   testId,
+  disabled,
 }: {
   label: string;
   value: number;
@@ -815,6 +823,7 @@ export function NumberField({
   /** Mark after the input, e.g. the warning of a reduced value. */
   trailing?: ReactNode;
   testId?: string;
+  disabled?: boolean;
 }) {
   const field = useNumberDraft({ value, onCommit, allowNegative });
   return (
@@ -827,6 +836,7 @@ export function NumberField({
         aria-label={label}
         value={field.draft}
         data-testid={testId}
+        disabled={disabled}
         onChange={(event) => field.change(event.target.value)}
         onFocus={field.focus}
         onBlur={field.commit}

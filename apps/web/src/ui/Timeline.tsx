@@ -124,10 +124,12 @@ export function Timeline() {
       ? new Set(editingFeature.featureIds)
       : null;
   // While an operation is being edited the model is evaluated at its position,
-  // so the cursor stays put until the operation is dismissed. Picking operations
-  // for an array is the one case that needs the strip to stay live: the chips
-  // are exactly what it takes.
+  // so the strip is in an edit state. The carets stay live there, the one at the
+  // operation's own place included: moving it is the way to leave the operation
+  // and set the cursor where the user wants it — in front of the operation, say.
+  // A sketch owns the cursor instead, so its editor keeps the carets shut.
   const locked = activeSketchId !== null || (editingFeatureId !== null && !pickingArrayOperations);
+  const caretsLocked = activeSketchId !== null;
 
   // A folder that no longer exists (an undone grouping, another model) is the
   // top level: the strip never shows a level it cannot name.
@@ -393,7 +395,7 @@ export function Timeline() {
                       <RollbackCaret
                         index={flat}
                         active={activePosition === flat && !blockedPosition(flat)}
-                        disabled={locked}
+                        disabled={caretsLocked}
                         mark={caretMark(flat)}
                         calculating={rebuildCursor === flat}
                         onSelect={() => goToPosition(flat)}
@@ -488,7 +490,7 @@ export function Timeline() {
                     <RollbackCaret
                       index={flat}
                       active={activePosition === flat && !blockedPosition(flat)}
-                      disabled={locked}
+                      disabled={caretsLocked}
                       mark={caretMark(flat)}
                       calculating={rebuildCursor === flat}
                       onSelect={() => goToPosition(flat)}
@@ -535,7 +537,7 @@ export function Timeline() {
                               label: t('timeline.rollback'),
                               icon: <CornerUpLeft size={14} />,
                               disabled:
-                                locked || position === flat + 1 || blockedPosition(flat + 1),
+                                caretsLocked || position === flat + 1 || blockedPosition(flat + 1),
                               onSelect: () => goToPosition(flat + 1),
                             },
                             {
@@ -604,7 +606,7 @@ export function Timeline() {
               <RollbackCaret
                 index={levelEnd}
                 active={activePosition === levelEnd && !blockedPosition(levelEnd)}
-                disabled={locked}
+                disabled={caretsLocked}
                 mark={caretMark(levelEnd)}
                 calculating={rebuildCursor === levelEnd}
                 onSelect={() => goToPosition(levelEnd)}

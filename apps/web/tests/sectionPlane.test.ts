@@ -2,6 +2,7 @@ import type { SectionPlane, Vec3 } from '@icancad/model';
 import type { TessellationResult } from '@icancad/kernel';
 import { describe, expect, it } from 'vitest';
 import {
+  hasSectionRotation,
   resolveSectionPlane,
   sectionFaceFrame,
   sectionPlaneActive,
@@ -69,7 +70,11 @@ describe('section plane resolution', () => {
 
   it('falls back to the stored pose when the face is gone', () => {
     const resolved = resolveSectionPlane(
-      plane({ origin: [0, 0, 7], normal: [0, 0, -1], face: { bodyId: 'body-1', name: 'fixture/face/3' } }),
+      plane({
+        origin: [0, 0, 7],
+        normal: [0, 0, -1],
+        face: { bodyId: 'body-1', name: 'fixture/face/3' },
+      }),
       {},
     );
     expect(resolved.faceLinked).toBe(false);
@@ -95,5 +100,41 @@ describe('section plane resolution', () => {
     expect(pointOf(inverted.origin, inverted.normal, inverted.offset)).toEqual(
       pointOf(forward.origin, forward.normal, forward.offset),
     );
+  });
+});
+
+describe('a section plane that is turned', () => {
+  it('turns the normal and leaves the origin where the plane stands', () => {
+    // A quarter turn about X takes the Z normal to -Y.
+    const resolved = resolveSectionPlane(plane({ rotation: [90, 0, 0] }), {});
+    expect(resolved.normal[0]).toBeCloseTo(0, 9);
+    expect(resolved.normal[1]).toBeCloseTo(-1, 9);
+    expect(resolved.normal[2]).toBeCloseTo(0, 9);
+    expect(resolved.origin).toEqual([0, 0, 0]);
+  });
+
+  it('turns on top of the face pose instead of replacing it', () => {
+    const bound = plane({
+      face: { bodyId: 'body-1', name: 'fixture/face/3' },
+      rotation: [0, 0, 90],
+    });
+    const resolved = resolveSectionPlane(bound, { 'body-1': quad(0) });
+    // The face points out along +Z, the section keeps what is behind it (-Z),
+    // and a quarter turn about Z leaves that direction alone.
+    expect(resolved.normal[0]).toBeCloseTo(0, 9);
+    expect(resolved.normal[1]).toBeCloseTo(0, 9);
+    expect(resolved.normal[2]).toBeCloseTo(-1, 9);
+    expect(resolved.origin[2]).toBe(0);
+  });
+
+  it('runs the offset along the turned normal', () => {
+    const resolved = resolveSectionPlane(plane({ offset: 2, rotation: [90, 0, 0] }), {});
+    expect(pointOf(resolved.origin, resolved.normal, resolved.offset)[1]).toBeCloseTo(-2, 9);
+  });
+
+  it('tells a turned plane from one that only carries zeroes', () => {
+    expect(hasSectionRotation(plane())).toBe(false);
+    expect(hasSectionRotation(plane({ rotation: [0, 0, 0] }))).toBe(false);
+    expect(hasSectionRotation(plane({ rotation: [0, 15, 0] }))).toBe(true);
   });
 });

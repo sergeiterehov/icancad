@@ -165,6 +165,22 @@ export function FloatDock({
     }, AUTO_HIDE_DELAY_MS);
   }, [cancelHide]);
 
+  // A panel another part of the app asks for — turning sections on brings the
+  // inspector out — shows itself like a hover, and steps back on the same pause
+  // when the pointer proves to be elsewhere. A subject does not hold it here: the
+  // ask was for a look, not for the panel.
+  const dockPeek = useUiStore((state) => state.dockPeek);
+  useEffect(() => {
+    if (!dockPeek || dockPeek.side !== side) return;
+    const timer = window.setTimeout(() => {
+      if (pointerInside.current) return;
+      if (useUiStore.getState().pinnedPanels) return;
+      if (useContextMenuStore.getState().menu !== null) return;
+      hideRef.current();
+    }, AUTO_HIDE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [dockPeek, side]);
+
   // The panel shows itself at start and tucks away once, a moment later: an
   // open panel at launch is an invitation, not a state the user chose. A hand on
   // the panel cancels the timer, on every device.

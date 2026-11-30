@@ -22,7 +22,7 @@ import {
   SquarePen,
   SquarePlus,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { canEditSketch, sketchPlaneReady } from '../sketch/sectionPlane';
 import {
@@ -90,7 +90,10 @@ export function LeftPanel() {
   const bodies = bodiesInHistory(project, consumedBodies);
   const setActiveSketch = useUiStore((state) => state.setActiveSketch);
   const pickingArrayBodies = useUiStore((state) => state.pickingArrayBodies);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  // The field lives in the tree whatever opened it: a double click here or a
+  // rename from the 3D view's menu both ask for the same row.
+  const renaming = useUiStore((state) => state.renamingObjectId);
+  const setRenaming = useUiStore((state) => state.setRenamingObjectId);
   // While an array waits for bodies, the ones it already has stay readable in
   // the tree in the same accent as a selection.
   const pickedArrayBodies = (() => {

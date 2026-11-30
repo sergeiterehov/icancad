@@ -153,6 +153,7 @@ export function ProjectMenu() {
       action: {
         label: t('project.delete'),
         icon: <Trash2 size={13} />,
+        danger: true,
         onSelect: () => requestProjectDelete({ id: project.id, name: project.name }),
       },
     }));

@@ -273,3 +273,69 @@ test('opens the thread fixture and rebuilds the nut', async ({ page }) => {
   // The added rib grows inward from the Ø10 hole to the Ø8.16 root.
   expect(addInside.min).toBeLessThan(4.3);
 });
+
+test('opens the 3D menu on a threaded surface', async ({ page }) => {
+  await openApp(page);
+  await page
+    .getByRole('navigation', { name: 'Tools' })
+    .getByRole('button', { name: 'Primitives' })
+    .click();
+  await page.getByRole('menuitem', { name: 'Cylinder' }).click();
+  await commitOperation(page);
+
+  await page.evaluate(async () => {
+    const url = (suffix: string) =>
+      performance
+        .getEntriesByType('resource')
+        .map((entry) => entry.name)
+        .find((name) => name.includes(suffix));
+    const doc = await import(url('/src/stores/documentStore.ts') ?? '/src/stores/documentStore.ts');
+    const kernel = await import(url('/src/stores/kernelStore.ts') ?? '/src/stores/kernelStore.ts');
+    const quick = await import(url('/src/quick/thread.ts') ?? '/src/quick/thread.ts');
+    const store = doc.useDocumentStore.getState();
+    const project = store.project;
+    const model = project.superObjects.find(
+      (candidate: { id: string }) => candidate.id === project.activeSuperObjectId,
+    );
+    const body = model.bodies[0];
+    const mesh = kernel.useKernelStore.getState().meshes[body.id];
+    const faceId = mesh.faceCylinders.findIndex(
+      (cylinder: { full: boolean; external: boolean } | null) =>
+        cylinder?.full && cylinder.external,
+    );
+    const picked = quick.threadFaceRefFromPick(mesh, body.id, faceId);
+    store.addThread('Thread', {
+      faceRefs: [picked.ref],
+      mode: 'cut',
+      external: picked.external,
+    });
+  });
+  await waitForKernelIdle(page);
+  await commitOperation(page);
+  await page.evaluate(async () => {
+    const url = (suffix: string) =>
+      performance
+        .getEntriesByType('resource')
+        .map((entry) => entry.name)
+        .find((name) => name.includes(suffix));
+    const handle = await import(url('/src/viewport/handle.ts') ?? '/src/viewport/handle.ts');
+    handle.getViewport()?.fit();
+  });
+  await page.waitForTimeout(500);
+
+  // A thread is thousands of faces barely a pixel wide, so a right click nearly
+  // always lands on an edge of one of them: the menu has to open on the body
+  // all the same, and name the thread that cut it.
+  const canvas = page.getByTestId('viewport-canvas');
+  const view = (await canvas.boundingBox())!;
+  const menu = page.getByRole('menu');
+  for (const dy of [-60, 0, 60]) {
+    await page.mouse.click(view.x + view.width / 2, view.y + view.height / 2 + dy, {
+      button: 'right',
+    });
+    await expect(menu.locator('[data-menu-id="open-operation"]')).toHaveText('Thread');
+    await expect(menu.locator('[data-menu-id="object-name"]')).toHaveText('Cylinder');
+    await page.mouse.click(view.x + 3, view.y + 3);
+    await expect(menu).toHaveCount(0);
+  }
+});
