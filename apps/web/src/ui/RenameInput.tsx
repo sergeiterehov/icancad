@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 /** The tree renames in place; committing happens on Enter or on blur. */
 export function RenameInput({
@@ -13,7 +13,12 @@ export function RenameInput({
   onCancel: () => void;
 }) {
   const [draft, setDraft] = useState(value);
+  // Escape leaves the field by blurring it, so the panel around it is given
+  // back the same way a finished rename gives it back. The flag keeps that
+  // blur from committing the text the user just dropped.
+  const cancelled = useRef(false);
   const commit = () => {
+    if (cancelled.current) return;
     const next = draft.trim();
     if (next && next !== value) onCommit(next);
     else onCancel();
@@ -33,7 +38,9 @@ export function RenameInput({
         if (event.key === 'Enter') event.currentTarget.blur();
         if (event.key === 'Escape') {
           event.preventDefault();
+          cancelled.current = true;
           onCancel();
+          event.currentTarget.blur();
         }
       }}
     />

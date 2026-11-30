@@ -24,14 +24,25 @@ export function sketchPlaneFromSelection(
   const faces = selectedBodyFaces(selection);
   if (faces.length !== 1) return null;
   const parsed = faces[0]!;
-  const mesh = meshes[parsed.bodyId];
-  const faceId = Number(parsed.faceId);
+  return sketchPlaneFromFace(parsed.bodyId, Number(parsed.faceId), meshes);
+}
+
+/**
+ * Plane for a sketch on one face of a body: only a planar face of a tessellated
+ * body qualifies, and the plane is rebuilt from the current face geometry.
+ */
+export function sketchPlaneFromFace(
+  bodyId: string,
+  faceId: number,
+  meshes: Record<string, TessellationResult>,
+): SelectedFacePlane | null {
+  const mesh = meshes[bodyId];
   if (!mesh || !Number.isInteger(faceId) || !isPlanarFace(mesh, faceId)) return null;
   const name = mesh.faceNames?.[faceId];
   const normal = outwardNormal(mesh, faceId);
   if (!name || !normal) return null;
   return {
-    bodyId: parsed.bodyId,
+    bodyId,
     name,
     frame: faceFrame(normal.centroid, normal.normal),
   };

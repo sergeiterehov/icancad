@@ -557,7 +557,8 @@
     "paste": "Paste",
     "pasteHint": "Click to place the geometry; Shift keeps pasting, Esc cancels",
     "pasteHintTouch": "Tap the editor to place the geometry",
-    "pasteEmpty": "The clipboard holds no sketch geometry"
+    "pasteEmpty": "The clipboard holds no sketch geometry",
+    "createOnFace": "Create sketch on face"
   },
   "constraint": {
     "fix": "Fix",

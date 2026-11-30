@@ -38,9 +38,9 @@ import {
   ArrowRightFromLine,
   ArrowRightToLine,
   ArrowUp,
+  ArrowUpDown,
+  ArrowsUpFromLine,
   Box,
-  CaretsFromAxisVertical,
-  ChartPie,
   Circle,
   Folder,
   Torus,
@@ -50,21 +50,17 @@ import {
   Infinity as InfinityIcon,
   LayerArrowUp,
   MoveVertical,
-  PackageSearch,
   PawPrint,
   Pencil,
   Radius,
-  RulerDimensionLine,
+  RotateCw,
+  Search,
   Spline,
   SquareArrowRightExit,
 } from 'lucide-react';
 import { useEffect, useMemo, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  bodyFaceKey,
-  sketchFaceKey,
-  useDocumentStore,
-} from '../stores/documentStore';
+import { bodyFaceKey, sketchFaceKey, useDocumentStore } from '../stores/documentStore';
 import { useLiveModel } from '../stores/liveEditStore';
 import { useKernelStore } from '../stores/kernelStore';
 import { resolvedFeatureFor, useFormulaStore } from '../stores/formulaStore';
@@ -268,19 +264,19 @@ const EXTRUDE_EXTENTS = [
   {
     id: 'blind',
     label: 'extrude.end_blind',
-    icon: <RulerDimensionLine size={12} />,
+    icon: <ArrowsUpFromLine size={12} />,
     revolve: false,
   },
   {
     id: 'symmetric',
     label: 'extrude.end_symmetric',
-    icon: <CaretsFromAxisVertical size={12} />,
+    icon: <ArrowUpDown size={12} />,
     revolve: false,
   },
   {
     id: 'revolve',
     label: 'extrude.method_revolve',
-    icon: <ChartPie size={12} />,
+    icon: <RotateCw size={12} />,
     revolve: true,
   },
   {
@@ -292,7 +288,7 @@ const EXTRUDE_EXTENTS = [
   {
     id: 'to-body',
     label: 'extrude.end_to_body',
-    icon: <PackageSearch size={12} />,
+    icon: <Search size={12} />,
     revolve: false,
   },
 ] as const;
@@ -606,8 +602,7 @@ export function Inspector() {
   const setRevolveAxis = useDocumentStore((state) => state.setRevolveAxis);
   const setRevolveAngles = useDocumentStore((state) => state.setRevolveAngles);
   const setFeatureParameter = useDocumentStore((state) => state.setFeatureParameter);
-  const formulaErrors =
-    useFormulaStore((state) => state.resolution?.errors) ?? NO_FORMULA_ERRORS;
+  const formulaErrors = useFormulaStore((state) => state.resolution?.errors) ?? NO_FORMULA_ERRORS;
   const paramError = (featureId: string, path: string) =>
     formulaMessage(t, formulaErrors[featureId]?.[path]);
   const setRevolveInverted = useDocumentStore((state) => state.setRevolveInverted);

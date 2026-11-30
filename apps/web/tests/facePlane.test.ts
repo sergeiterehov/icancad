@@ -8,7 +8,7 @@ import {
 } from '../src/sketch/sectionPlane';
 import type { SketchFeature } from '@icancad/model';
 import { outwardNormal } from '../src/quick/geometry';
-import { sketchPlaneFromSelection } from '../src/sketch/facePlane';
+import { sketchPlaneFromFace, sketchPlaneFromSelection } from '../src/sketch/facePlane';
 
 function quad(z: number): TessellationResult {
   return {
@@ -137,5 +137,27 @@ describe('face middle shared with the sketch', () => {
     expect(plane?.frame.origin[0]).toBeCloseTo(region.centroid[0], 6);
     expect(plane?.frame.origin[1]).toBeCloseTo(region.centroid[1], 6);
     expect(plane?.frame.normal).toEqual(region.normal);
+  });
+});
+
+describe('a plane for the face under the pointer', () => {
+  it('reads the same plane from a face id as from the selection', () => {
+    const mesh = lShape();
+    const fromSelection = sketchPlaneFromSelection([{ kind: 'body-face', id: 'body#0' }], {
+      body: mesh,
+    });
+    expect(sketchPlaneFromFace('body', 0, { body: mesh })).toEqual(fromSelection);
+  });
+
+  it('refuses a curved face, a missing body and a face that is not there', () => {
+    // Two triangles turning 90 degrees apart are not one plane.
+    const curved: TessellationResult = {
+      ...quad(0),
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]),
+      normals: new Float32Array(18),
+    };
+    expect(sketchPlaneFromFace('body', 0, { body: curved })).toBeNull();
+    expect(sketchPlaneFromFace('missing', 0, {})).toBeNull();
+    expect(sketchPlaneFromFace('body', 7, { body: quad(0) })).toBeNull();
   });
 });

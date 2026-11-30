@@ -41,6 +41,7 @@ import {
   type Project,
   type SectionPlane,
   type SketchFeature,
+  type SketchFrame,
   type ExtrudeFeature,
   type ExtrudeToBodyMode,
   type RevolveAxis,
@@ -74,6 +75,13 @@ export type SelectionKind =
 export interface SelectionItem {
   kind: SelectionKind;
   id: string;
+}
+
+/** A face a sketch stands on, with the plane rebuilt from its geometry. */
+export interface SketchFacePlane {
+  bodyId: string;
+  name: string;
+  frame: SketchFrame;
 }
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
@@ -150,7 +158,11 @@ interface DocumentState {
   addPrimitive: (name: string, kind: PrimitiveKind) => string | null;
   addPrimitiveBox: (name: string) => void;
   addSketch: (name: string, plane: 'XY' | 'XZ' | 'YZ') => string | null;
-  addSketchOnFace: (name: string) => string | null;
+  /**
+   * A sketch on a face. Without a plane the face is still to be picked; with one
+   * the sketch is placed and opened straight away.
+   */
+  addSketchOnFace: (name: string, plane?: SketchFacePlane) => string | null;
   addExtrude: (name: string, input?: ExtrudeStart) => string | null;
   addEdgeTreatment: (name: string, input?: EdgeTreatmentInput) => string | null;
   addShell: (name: string, input?: ShellInput) => string | null;
@@ -1226,7 +1238,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     return featureId;
   },
 
-  addSketchOnFace: (name) => {
+  addSketchOnFace: (name, plane) => {
     get().endFeatureEdit();
     const featureId = createId('feat');
     const feature: SketchFeature = {
@@ -1234,7 +1246,15 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       name,
       suppressed: false,
       type: 'sketch',
-      plane: { type: 'face' },
+      plane: plane
+        ? {
+            type: 'face',
+            bodyId: plane.bodyId,
+            name: plane.name,
+            offset: 0,
+            frame: plane.frame,
+          }
+        : { type: 'face' },
       entities: [],
       constraints: [],
       references: [],
@@ -1247,6 +1267,12 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       })
     ) {
       return null;
+    }
+    if (plane) {
+      // A placed sketch is the same fresh object a datum sketch is: the next
+      // step is its editor, and leaving it empty takes it back off the timeline.
+      set({ selection: [{ kind: 'sketch', id: featureId }], freshFeatureId: featureId });
+      return featureId;
     }
     // The face is still missing, so the operation is selected instead of the
     // sketch object; the inspector shows its placement and face picker.
@@ -2213,9 +2239,7 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
             patch: {
               name: body.name,
               color:
-                body.color ??
-                BODY_COLORS[(paletteBase + index) % BODY_COLORS.length] ??
-                '#6ea8fe',
+                body.color ?? BODY_COLORS[(paletteBase + index) % BODY_COLORS.length] ?? '#6ea8fe',
               visible: true,
             },
           },

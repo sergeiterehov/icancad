@@ -4,7 +4,14 @@ import { matchesNarrowLayout } from '../hooks/useNarrowLayout';
 import { useUiStore } from '../stores/uiStore';
 import { lastPointerType, primaryInputProfile } from '../viewport/inputProfile';
 import { useContextMenuStore } from './ContextMenu';
-import { closesOnLeave, dockHand, opensOnHover, showsTab, type DockHand } from './dockGesture';
+import {
+  closesOnLeave,
+  closesWhenFocusLeaves,
+  dockHand,
+  opensOnHover,
+  showsTab,
+  type DockHand,
+} from './dockGesture';
 
 /** How long a panel shows itself at start before it tucks away. */
 export const STARTUP_TUCK_MS = 1000;
@@ -15,6 +22,18 @@ export const STARTUP_TUCK_MS = 1000;
  * the pointer crosses the edge, so a value is picked rather than zero.
  */
 export const AUTO_HIDE_DELAY_MS = 1000;
+
+/**
+ * Whether the panel holds a text field the user is typing in. An input that
+ * takes the focus is the reason the panel is on screen, so the pointer leaving
+ * mid-word does not take it away: the form is given back once it is finished.
+ */
+function holdsTypingForm(root: HTMLElement | null): boolean {
+  const focused = document.activeElement;
+  if (!root || !focused || !root.contains(focused)) return false;
+  if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) return true;
+  return focused instanceof HTMLElement && focused.isContentEditable;
+}
 
 /**
  * A side panel that floats above the 3D view and slides out to an edge tab.
@@ -68,6 +87,10 @@ export function FloatDock({
   // Set the moment the user works the panel, so the start-up tuck below leaves it
   // alone from then on.
   const touched = useRef(false);
+  // Whether the pointer stands on the dock right now. Enter and leave keep it,
+  // so a focus that leaves the panel knows where the hand is.
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const pointerInside = useRef(false);
   // The subject's own state, unfolded by default. It does not outlive the
   // subject: the next one arrives unfolded as well.
   const [subjectOpen, setSubjectOpen] = useState(true);
@@ -128,6 +151,7 @@ export function FloatDock({
     cancelHide();
     hideTimer.current = window.setTimeout(() => {
       hideTimer.current = null;
+      if (holdsTypingForm(dockRef.current)) return;
       if (
         closesOnLeave(
           handRef.current,
@@ -173,6 +197,7 @@ export function FloatDock({
 
   return (
     <div
+      ref={dockRef}
       className={`dock dock-${side}`}
       data-open={shown ? 'true' : 'false'}
       data-tab={showsTab(hand, shown, pinnedPanels) ? 'true' : 'false'}
@@ -181,11 +206,13 @@ export function FloatDock({
       onPointerEnter={(event) => {
         const next = dockHand(event.pointerType);
         if (next !== hand) setHand(next);
+        pointerInside.current = true;
         // Coming back before the pause runs out keeps the panel where it was.
         cancelHide();
         if (opensOnHover(next)) show();
       }}
       onPointerLeave={() => {
+        pointerInside.current = false;
         // A menu opened from the panel is drawn over the scene, so it counts as
         // still being at the panel rather than having left it.
         if (closesOnLeave(hand, held, useContextMenuStore.getState().menu !== null, pinnedPanels)) {
@@ -209,6 +236,24 @@ export function FloatDock({
         onFocusCapture={() => {
           cancelHide();
           show();
+        }}
+        // The panel's own form is the reason it is open; once the focus leaves
+        // it, the pointer's absence takes over. A rename finished while the
+        // cursor stayed in the scene used to leave the panel open for good.
+        onBlur={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (next && dockRef.current?.contains(next)) return;
+          if (
+            closesWhenFocusLeaves(
+              hand,
+              held,
+              pointerInside.current,
+              useContextMenuStore.getState().menu !== null,
+              pinnedPanels,
+            )
+          ) {
+            scheduleHide();
+          }
         }}
       >
         {children}

@@ -279,6 +279,79 @@ test.describe('floating docks', () => {
     await expect(left).toHaveAttribute('data-open', 'true');
     await expect(right).toHaveAttribute('data-open', 'true');
   });
+
+  test('gives the tree back once a rename is finished away from it', async ({ page }) => {
+    await openApp(page);
+    await page.evaluate(async () => {
+      const url = (s: string) =>
+        performance
+          .getEntriesByType('resource')
+          .map((entry) => entry.name)
+          .find((name) => name.includes(s));
+      const doc = await import(
+        url('/src/stores/documentStore.ts') ?? '/src/stores/documentStore.ts'
+      );
+      const state = doc.useDocumentStore.getState();
+      if (!state.addPrimitive('Box', 'box')) throw new Error('BOX_NOT_CREATED');
+      doc.useDocumentStore.getState().endFeatureEdit();
+    });
+    await page.waitForTimeout(800);
+
+    const left = page.locator('.dock-left');
+    await page.mouse.move(4, 320);
+    await expect(left).toHaveAttribute('data-open', 'true');
+
+    // The menu opens at the far end of the row, so the item the rename is
+    // picked from stands outside the panel: the cursor never comes back to it,
+    // and nothing tells the panel that it may leave.
+    const row = page.locator('.tree-row').first();
+    const rowBox = (await row.boundingBox())!;
+    await row.click({ button: 'right', position: { x: rowBox.width - 4, y: rowBox.height / 2 } });
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const rename = row.getByRole('textbox', { name: 'Rename' });
+    await expect(rename).toBeVisible();
+    await rename.fill('Base plate');
+    await rename.press('Enter');
+
+    // The end of the input is the end of the panel's reason to stay, so the
+    // usual pause takes it away.
+    await expect(left).toHaveAttribute('data-open', 'false', { timeout: 5_000 });
+    await expect(page.locator('.tree-row').first()).toContainText('Base plate');
+  });
+
+  test('keeps the tree while a rename is being typed with the cursor away', async ({ page }) => {
+    await openApp(page);
+    await page.evaluate(async () => {
+      const url = (s: string) =>
+        performance
+          .getEntriesByType('resource')
+          .map((entry) => entry.name)
+          .find((name) => name.includes(s));
+      const doc = await import(
+        url('/src/stores/documentStore.ts') ?? '/src/stores/documentStore.ts'
+      );
+      const state = doc.useDocumentStore.getState();
+      if (!state.addPrimitive('Box', 'box')) throw new Error('BOX_NOT_CREATED');
+      doc.useDocumentStore.getState().endFeatureEdit();
+    });
+    await page.waitForTimeout(800);
+
+    const left = page.locator('.dock-left');
+    await page.mouse.move(4, 320);
+    await expect(left).toHaveAttribute('data-open', 'true');
+    const row = page.locator('.tree-row').first();
+    await row.locator('.tree-main').dblclick();
+    const rename = row.getByRole('textbox', { name: 'Rename' });
+    await expect(rename).toBeVisible();
+
+    // Typing holds the panel: a hand that wanders to the model must not take
+    // the word away mid-letter.
+    await page.mouse.move(640, 320);
+    await page.waitForTimeout(1500);
+    await expect(left).toHaveAttribute('data-open', 'true');
+    await rename.press('Escape');
+    await expect(left).toHaveAttribute('data-open', 'false', { timeout: 5_000 });
+  });
 });
 
 test.describe('a finger', () => {

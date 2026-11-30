@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { closesOnLeave, dockHand, opensOnHover, showsTab } from '../src/ui/dockGesture';
+import {
+  closesOnLeave,
+  closesWhenFocusLeaves,
+  dockHand,
+  opensOnHover,
+  showsTab,
+} from '../src/ui/dockGesture';
 
 describe('the hand at a dock', () => {
   it('reads a finger as a touch and everything else as a cursor', () => {
@@ -70,5 +76,27 @@ describe('panels the user pinned', () => {
   it('leave the rest of the dock as it was', () => {
     expect(opensOnHover('hover')).toBe(true);
     expect(showsTab('hover', false)).toBe(true);
+  });
+});
+
+describe('a panel whose form is left', () => {
+  it('is given back when the focus goes and the pointer is elsewhere', () => {
+    // A rename opened from a menu is worked with the cursor out in the scene;
+    // no departure follows, so the form losing the focus is the only signal.
+    expect(closesWhenFocusLeaves('hover', false, false)).toBe(true);
+  });
+
+  it('stays while the pointer still stands on it', () => {
+    expect(closesWhenFocusLeaves('hover', false, true)).toBe(false);
+  });
+
+  it('keeps the holds a subject, its menu or a pin give it', () => {
+    expect(closesWhenFocusLeaves('hover', true, false)).toBe(false);
+    expect(closesWhenFocusLeaves('hover', false, false, true)).toBe(false);
+    expect(closesWhenFocusLeaves('hover', false, false, false, true)).toBe(false);
+  });
+
+  it('never closes under a finger', () => {
+    expect(closesWhenFocusLeaves('touch', false, false)).toBe(false);
   });
 });

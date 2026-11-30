@@ -59,6 +59,7 @@ import {
   colorMenuItem,
   deleteMenuItem,
   exportMenuItem,
+  faceSketchMenuItem,
   objectMenuTargets,
   transformMenuItem,
   visibilityMenuItem,
@@ -986,20 +987,50 @@ export function Viewport() {
           store.select({ kind: 'face', id: `${pick.sketchId}#${pick.faceId}` }, { additive });
         }
       },
-      (object, x, y) => {
-        if (!object || useUiStore.getState().activeSketchId) return;
+      (pick, x, y) => {
+        const ui = useUiStore.getState();
+        if (!pick || ui.activeSketchId) return;
         const store = useDocumentStore.getState();
+        const project = activeModel(store.project);
+        const labels = translationRef.current;
+        // A selected face is the whole subject of its menu: a sketch can be
+        // started on it, and nothing else the face could offer.
+        if (
+          pick.kind === 'body-face' &&
+          store.selection.some(
+            (item) => item.kind === 'body-face' && item.id === `${pick.bodyId}#${pick.faceId}`,
+          )
+        ) {
+          const faceItem = faceSketchMenuItem(pick, useKernelStore.getState().meshes, {
+            action: labels('sketch.createOnFace'),
+            name: labels('features.sketch'),
+          });
+          if (faceItem) {
+            showContextMenu({ clientX: x, clientY: y, preventDefault: () => undefined }, [
+              faceItem,
+            ]);
+            return;
+          }
+        }
+        const object =
+          pick.kind === 'sketch-edge'
+            ? { kind: 'sketch' as const, id: pick.sketchId }
+            : pick.kind === 'body-face'
+              ? { kind: 'body' as const, id: pick.bodyId }
+              : pick.kind === 'body' || pick.kind === 'mesh'
+                ? { kind: pick.kind, id: pick.id }
+                : null;
+        if (!object) return;
         const exists =
           object.kind === 'sketch'
-            ? activeModel(store.project).features.some(
+            ? project.features.some(
                 (feature) => feature.id === object.id && feature.type === 'sketch',
               )
-            : activeModel(store.project).bodies.some((candidate) => candidate.id === object.id);
+            : project.bodies.some((candidate) => candidate.id === object.id);
         if (!exists) return;
         // Opening a menu never changes the selection: the menu acts on the
         // clicked object, or on the whole selection when it includes that object.
-        const targets = objectMenuTargets(activeModel(store.project), store.selection, object);
-        const labels = translationRef.current;
+        const targets = objectMenuTargets(project, store.selection, object);
         const items: ContextMenuItem[] = [];
         const color = colorMenuItem(targets, labels('context.color'));
         if (color) items.push(color);

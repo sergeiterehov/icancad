@@ -1,4 +1,4 @@
-import { activeModel, type PrimitiveKind, type SketchFeature } from '@icancad/model';
+import { activeModel, type PrimitiveKind } from '@icancad/model';
 import {
   Blend,
   Circle,
@@ -23,6 +23,7 @@ import { extrudeInputFromSelection } from '../quick/extrude';
 import { shellInputFromSelection } from '../quick/shell';
 import { threadInputFromSelection } from '../quick/thread';
 import { sketchPlaneFromSelection } from '../sketch/facePlane';
+import { startSketchOnFace } from '../sketch/startSketchOnFace';
 import { useDocumentStore } from '../stores/documentStore';
 import { useKernelStore } from '../stores/kernelStore';
 import { toggleContextMenu } from './ContextMenu';
@@ -36,9 +37,7 @@ export function ToolRail() {
   const { t } = useTranslation();
   const activeSketchId = useUiStore((state) => state.activeSketchId);
   const setActiveSketch = useUiStore((state) => state.setActiveSketch);
-  const startSketchPlanePicking = useUiStore((state) => state.startSketchPlanePicking);
   const addSketch = useDocumentStore((state) => state.addSketch);
-  const addSketchOnFace = useDocumentStore((state) => state.addSketchOnFace);
   const addExtrude = useDocumentStore((state) => state.addExtrude);
   const addEdgeTreatment = useDocumentStore((state) => state.addEdgeTreatment);
   const addShell = useDocumentStore((state) => state.addShell);
@@ -61,35 +60,7 @@ export function ToolRail() {
             useDocumentStore.getState().selection,
             useKernelStore.getState().meshes,
           );
-          const sketchId = addSketchOnFace(t('features.sketch'));
-          if (!sketchId) return;
-          const store = useDocumentStore.getState();
-          const sketch = activeModel(store.project).features.find(
-            (feature): feature is SketchFeature =>
-              feature.type === 'sketch' && feature.id === sketchId,
-          );
-          if (
-            !sketch ||
-            !plane ||
-            !store.apply({
-              type: 'feature/replace',
-              feature: {
-                ...sketch,
-                plane: {
-                  type: 'face',
-                  bodyId: plane.bodyId,
-                  name: plane.name,
-                  offset: 0,
-                  frame: plane.frame,
-                },
-              },
-            })
-          ) {
-            startSketchPlanePicking(sketchId, true);
-            return;
-          }
-          useKernelStore.getState().clearFeatureError(sketchId);
-          useUiStore.getState().setActiveSketch(sketchId);
+          startSketchOnFace(plane, t('features.sketch'));
         },
       },
       ...(['XY', 'XZ', 'YZ'] as const).map((plane) => ({

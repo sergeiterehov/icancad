@@ -52,6 +52,23 @@ export function pointOnRayAtTarget(
 }
 
 /**
+ * The surface point of a ray: where the ray meets a section cap, or the solid it
+ * reaches. A cut face is the material the plane removed, so the pointer on it is
+ * on the cap and not on whatever lies behind the cut.
+ */
+export function raySurfacePoint(
+  sectionDistance: number | null,
+  bodyHit: THREE.Vector3 | null,
+  origin: THREE.Vector3,
+  direction: THREE.Vector3,
+): THREE.Vector3 | null {
+  if (sectionDistance !== null) {
+    return origin.clone().addScaledVector(direction, sectionDistance);
+  }
+  return bodyHit ? bodyHit.clone() : null;
+}
+
+/**
  * The point a drag turns the view around. A hit under the pointer always wins;
  * without one the middle of the frame is tried, so a turn begun over empty space
  * still finds the model the user is looking at. When neither ray hits anything,

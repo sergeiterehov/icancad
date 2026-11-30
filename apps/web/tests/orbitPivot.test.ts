@@ -5,6 +5,7 @@ import {
   orbitPivotPoint,
   orbitRotation,
   pointOnRayAtTarget,
+  raySurfacePoint,
   type OrbitAngles,
 } from '../src/viewport/orbitPivot';
 
@@ -97,5 +98,28 @@ describe('pivot when nothing is under the pointer', () => {
     const target = new THREE.Vector3(0, 0, 200);
     const point = pointOnRayAtTarget(origin, direction, target);
     expect(point.distanceTo(target)).toBeLessThan(1e-9);
+  });
+});
+
+describe('the surface a ray turns the view around', () => {
+  const origin = new THREE.Vector3(20, 1, 5);
+  const direction = new THREE.Vector3(-1, 0, 0);
+
+  it('uses the solid the ray reaches', () => {
+    const hit = new THREE.Vector3(10, 1, 5);
+    expect(raySurfacePoint(null, hit, origin, direction)).toEqual(hit);
+  });
+
+  it('drops to the section cap in front of the material behind it', () => {
+    // The section keeps x <= 9 and the wall the ray reaches is at x = 8: the
+    // pointer stands on the cap, so the pivot is on it and not on the wall.
+    const wall = new THREE.Vector3(8, 1, 5);
+    const point = raySurfacePoint(11, wall, origin, direction);
+    expect(point?.x).toBeCloseTo(9, 9);
+    expect(point?.y).toBeCloseTo(1, 9);
+  });
+
+  it('has no point when the ray meets nothing', () => {
+    expect(raySurfacePoint(null, null, origin, direction)).toBeNull();
   });
 });

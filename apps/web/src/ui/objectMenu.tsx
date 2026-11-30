@@ -7,11 +7,15 @@ import {
   sketchObjectId,
   type Model,
 } from '@icancad/model';
+import type { TessellationResult } from '@icancad/kernel';
 import { Download, Eye, EyeOff, Move3d, Trash2 } from 'lucide-react';
+import { sketchPlaneFromFace } from '../sketch/facePlane';
+import { startSketchOnFace } from '../sketch/startSketchOnFace';
 import type { SelectionItem } from '../stores/documentStore';
 import { useDocumentStore } from '../stores/documentStore';
 import { useExportStore } from '../stores/exportStore';
 import type { ContextMenuItem } from './ContextMenu';
+import { SketchIcon } from './featureIcons';
 
 /** An object the context menu can act on, taken from the current selection. */
 export interface MenuTarget {
@@ -107,6 +111,29 @@ export function transformMenuItem(
     label,
     icon: <Move3d size={14} />,
     onSelect: () => useDocumentStore.getState().addTransform(label, input),
+  };
+}
+
+/**
+ * The way into a sketch from the face under the pointer: a planar face is a
+ * plane, so the menu that opens on it offers the sketch straight away instead
+ * of sending the user to the sketch tool's face picker.
+ */
+export function faceSketchMenuItem(
+  face: { bodyId: string; faceId: string; planar: boolean },
+  meshes: Record<string, TessellationResult>,
+  labels: { action: string; name: string },
+): ContextMenuItem | null {
+  if (!face.planar) return null;
+  const plane = sketchPlaneFromFace(face.bodyId, Number(face.faceId), meshes);
+  if (!plane) return null;
+  return {
+    id: 'sketch-on-face',
+    label: labels.action,
+    icon: <SketchIcon size={14} />,
+    onSelect: () => {
+      startSketchOnFace(plane, labels.name);
+    },
   };
 }
 

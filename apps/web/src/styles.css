@@ -667,6 +667,16 @@ button:disabled {
   padding: 0 8px;
 }
 
+/* The heading takes the room left by the actions, which keeps every action at
+   the far edge instead of spreading them apart. */
+.panel-header > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A context header inside the scrolling body separates the stacked entities:
    the panel header names the model, this one opens the project below it. */
 .panel-context-header {

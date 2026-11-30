@@ -43,7 +43,13 @@ import {
   type PointerKind,
 } from './inputProfile';
 import { isDoubleTap, type TapMark } from './doubleTap';
-import { orbitAbout, orbitPivotPoint, orbitRotation, pointOnRayAtTarget } from './orbitPivot';
+import {
+  orbitAbout,
+  orbitPivotPoint,
+  orbitRotation,
+  pointOnRayAtTarget,
+  raySurfacePoint,
+} from './orbitPivot';
 import { facesPlane, sketchTurnMode, sketchViewRoll } from './sketchView';
 import { trackballOrbit } from './trackball';
 import type {
@@ -743,12 +749,12 @@ export class SceneController {
     private readonly canvas: HTMLCanvasElement,
     private readonly container: HTMLElement,
     private readonly onPick?: (pick: ScenePick | null, additive: boolean) => void,
-    /** Object under the right click: a body, a mesh or a sketch. */
-    private readonly onObjectContextMenu?: (
-      object: { kind: 'body' | 'mesh' | 'sketch'; id: string } | null,
-      x: number,
-      y: number,
-    ) => void,
+    /**
+     * What the right click landed on, in the detail a tool pick has: a body, a
+     * mesh, a sketch, or the face of a body, which is where a sketch of its own
+     * is offered.
+     */
+    private readonly onObjectContextMenu?: (pick: ScenePick | null, x: number, y: number) => void,
     private readonly onCameraChange?: (azimuth: number, polar: number, distance: number) => void,
     /** A double click on a face asks for the operation that produced it. */
     private readonly onDoublePick?: (pick: ScenePick | null, pointerType: string) => void,
@@ -1198,8 +1204,7 @@ export class SceneController {
     const centre = new THREE.Vector3(...ring.center);
     // Any two perpendicular directions will do for a circle; the ring reads the
     // same from every side.
-    const helper =
-      Math.abs(axis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const helper = Math.abs(axis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
     const e1 = new THREE.Vector3().crossVectors(axis, helper).normalize();
     const e2 = new THREE.Vector3().crossVectors(axis, e1).normalize();
     const worldPerPixel = 1 / this.pixelsPerWorldUnit();
@@ -2911,28 +2916,36 @@ export class SceneController {
     // copied before the second call replaces it.
     const origin = raycaster.ray.origin.clone();
     const direction = raycaster.ray.direction.clone();
-    const bodyMeshes = [...this.bodies.values()]
-      .filter((entry) => entry.group.visible && entry.interactive)
-      .map((entry) => entry.hitMesh);
-    const cursorHit = firstUnclippedHit(
-      raycaster.intersectObjects(bodyMeshes, false),
-      this.sectionClipPlanes,
-    );
+    const cursorHit = this.visibleSurfaceAt(raycaster);
     let centerHit = null;
     if (!cursorHit) {
       const rect = this.canvas.getBoundingClientRect();
-      const centerRay = this.pointerToRay(rect.left + rect.width / 2, rect.top + rect.height / 2);
-      centerHit = firstUnclippedHit(
-        centerRay.intersectObjects(bodyMeshes, false),
-        this.sectionClipPlanes,
+      centerHit = this.visibleSurfaceAt(
+        this.pointerToRay(rect.left + rect.width / 2, rect.top + rect.height / 2),
       );
     }
-    return orbitPivotPoint(
-      cursorHit?.point ?? null,
-      centerHit?.point ?? null,
-      origin,
-      direction,
-      this.target,
+    return orbitPivotPoint(cursorHit, centerHit, origin, direction, this.target);
+  }
+
+  /**
+   * The visible surface a ray meets: a section cap the ray crosses, or the
+   * material behind the cut. The cap is a face the section created, so a pointer
+   * on it turns the view around that face rather than around the wall behind it.
+   */
+  private visibleSurfaceAt(raycaster: THREE.Raycaster): THREE.Vector3 | null {
+    const bodyMeshes = [...this.bodies.values()]
+      .filter((entry) => entry.group.visible && entry.interactive)
+      .map((entry) => entry.hitMesh);
+    const bodyHit = firstUnclippedHit(
+      raycaster.intersectObjects(bodyMeshes, false),
+      this.sectionClipPlanes,
+    );
+    const section = this.pickSectionAt(raycaster, bodyHit);
+    return raySurfacePoint(
+      section?.distance ?? null,
+      bodyHit?.point ?? null,
+      raycaster.ray.origin,
+      raycaster.ray.direction,
     );
   }
 
@@ -5915,15 +5928,12 @@ export class SceneController {
     return pick?.kind === 'body' ? pick.id : null;
   }
 
-  /** Object under the pointer: a sketch line in front, otherwise a body. */
-  private pickObjectAt(
-    clientX: number,
-    clientY: number,
-  ): { kind: 'body' | 'mesh' | 'sketch'; id: string } | null {
-    const pick = this.pickSceneAt(clientX, clientY, false, false, true, true);
-    if (pick?.kind === 'sketch-edge') return { kind: 'sketch', id: pick.sketchId };
-    if (pick?.kind === 'body' || pick?.kind === 'mesh') return { kind: pick.kind, id: pick.id };
-    return null;
+  /**
+   * What the pointer is on, with the face of the body: the menu needs it to know
+   * whether the right click landed on the geometry the user has selected.
+   */
+  private pickObjectAt(clientX: number, clientY: number): ScenePick | null {
+    return this.pickSceneAt(clientX, clientY, true, false, true, true);
   }
 
   /**

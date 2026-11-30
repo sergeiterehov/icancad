@@ -49,3 +49,20 @@ export function closesOnLeave(
 ): boolean {
   return !pinned && hand === 'hover' && !held && !menuOpen;
 }
+
+/**
+ * Whether a dock gives the panel back once nothing inside it holds the focus.
+ * An input that appears in the panel takes the focus without the pointer
+ * arriving — a rename opened from the menu is worked while the cursor stays in
+ * the scene — and when it disappears nothing tells the pointer to leave. The
+ * pointer's own absence then decides, with the same pause as a departure.
+ */
+export function closesWhenFocusLeaves(
+  hand: DockHand,
+  held: boolean,
+  pointerInside: boolean,
+  menuOpen = false,
+  pinned = false,
+): boolean {
+  return !pointerInside && closesOnLeave(hand, held, menuOpen, pinned);
+}

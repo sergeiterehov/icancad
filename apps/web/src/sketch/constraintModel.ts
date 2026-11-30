@@ -31,7 +31,7 @@ import {
   refPointOf,
   type DistanceAxis,
 } from './distance';
-import { projectionEntityIds } from './projection';
+import { isProjectedEntity, projectionEntityIds } from './projection';
 import { constraintsForSolve, sketchHasFormulaError } from './resolvedConstraints';
 
 export interface ConstraintAction {
@@ -464,6 +464,36 @@ export function buildConstraintActions(
       (constraint) => !known.has(constraintKey(constraint, entities)),
     ),
   );
+}
+
+/**
+ * The one dimension a double click on a piece of geometry adds: the measure the
+ * shape is described by, and so the one worth typing. Everything else a single
+ * entity could be constrained with stays on the constraint catalog.
+ */
+const QUICK_CONSTRAINTS: Partial<Record<SketchEntity['type'], ConstraintType>> = {
+  line: 'distance',
+  circle: 'radius',
+  arc: 'radius',
+  'elliptical-arc': 'angle',
+  point: 'fix',
+};
+
+/**
+ * The constraint a double click on one entity adds, or null when the shape has
+ * no such dimension or already carries it. Projected geometry and the origin
+ * are not the user's to constrain.
+ */
+export function quickConstraintAction(
+  feature: SketchFeature,
+  entityId: string,
+): ConstraintAction | null {
+  if (isFundamentalEntityId(entityId)) return null;
+  if (isProjectedEntity(feature, entityId)) return null;
+  const entity = sketchEntityIndex(feature.entities).get(entityId);
+  const type = entity ? QUICK_CONSTRAINTS[entity.type] : undefined;
+  if (!type) return null;
+  return buildConstraintActions(feature, [entityId]).find((action) => action.type === type) ?? null;
 }
 
 function chainPairs(

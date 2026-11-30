@@ -46,6 +46,7 @@ import {
   buildConstraintActions,
   constraintsSatisfied,
   diagnoseSketch,
+  quickConstraintAction,
   removeSketchEntities,
   uniqueConstraints,
 } from '../sketch/constraintModel';
@@ -2262,10 +2263,32 @@ export function SketchEditor() {
       if (!point) return;
       addPoint(point.point, point.input);
     };
-    const onDoubleClick = () => {
+    const onDoubleClick = (event: globalThis.MouseEvent) => {
       const activeTool = useUiStore.getState().sketchTool;
-      if (activeTool === 'bezier') finishBezier();
-      else if (activeTool === 'line') finishLine();
+      if (activeTool === 'bezier') {
+        finishBezier();
+        return;
+      }
+      if (activeTool === 'line') {
+        finishLine();
+        return;
+      }
+      // A double click on a curve asks for the dimension that describes it:
+      // its length, its radius. The constraint opens its value for typing, so
+      // the mouse never has to place it.
+      if (activeTool !== 'select') return;
+      const current = currentSketch();
+      if (!current) return;
+      const pick = getViewport()?.pickSketch(
+        event.clientX,
+        event.clientY,
+        currentSketchEntities(current.id),
+      );
+      if (!pick?.entityId) return;
+      const action = quickConstraintAction(current, pick.entityId);
+      if (!action) return;
+      event.preventDefault();
+      void runConstraintAction(action);
     };
 
     const onContextMenu = (event: globalThis.MouseEvent) => {
