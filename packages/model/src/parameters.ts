@@ -135,6 +135,18 @@ export function featureParameterSpecs(feature: Feature): ParameterSpec[] {
       return [{ path: 'thickness', kind: 'length', min: 0.01 }];
     case 'edge-treatment':
       return [{ path: 'size', kind: 'length', min: 0.01 }];
+    case 'thread':
+      return [
+        { path: 'profile.pitch', kind: 'length', min: 0.01 },
+        { path: 'profile.angle', kind: 'angle', min: 10, max: 120 },
+        { path: 'profile.height', kind: 'length', min: 0.01 },
+        { path: 'profile.crestFlat', kind: 'length', min: 0 },
+        { path: 'profile.rootRadius', kind: 'length', min: 0 },
+        { path: 'profile.allowance', kind: 'length', min: 0 },
+        { path: 'length', kind: 'length', min: 0 },
+        { path: 'secondLength', kind: 'length', min: 0 },
+        { path: 'offset', kind: 'length' },
+      ];
     case 'array': {
       const params: ParameterSpec[] = [];
       feature.directions.forEach((direction, index) => {

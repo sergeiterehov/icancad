@@ -91,6 +91,7 @@ import { edgeTreatmentEdgeRef, edgeTreatmentFaceRef } from '../quick/edgeTreatme
 import { outwardNormal } from '../quick/geometry';
 import { sketchRegionPlane } from '../sketch/regionPlane';
 import { shellFaceRef } from '../quick/shell';
+import { threadFaceRefFromPick } from '../quick/thread';
 import { findBoundExtrude, quickTargetFromSelection } from '../quick/target';
 import { fixedPointIds } from '../sketch/fixedPoints';
 import { bodyEdgeAxisRef } from '../sketch/revolveAxis';
@@ -342,6 +343,7 @@ export function Viewport() {
   const pickingEdges = useUiStore((state) => state.pickingEdges);
   const pickingShellBodies = useUiStore((state) => state.pickingShellBodies);
   const pickingShellFaces = useUiStore((state) => state.pickingShellFaces);
+  const pickingThreadFaces = useUiStore((state) => state.pickingThreadFaces);
   const pickingBooleanBodies = useUiStore((state) => state.pickingBooleanBodies);
   const pickingBooleanTools = useUiStore((state) => state.pickingBooleanTools);
   const pickingSketchPlane = useUiStore((state) => state.pickingSketchPlane);
@@ -410,6 +412,7 @@ export function Viewport() {
     Boolean(pickingEdges) ||
     Boolean(pickingShellBodies) ||
     Boolean(pickingShellFaces) ||
+    Boolean(pickingThreadFaces) ||
     Boolean(pickingBooleanBodies) ||
     Boolean(pickingBooleanTools) ||
     Boolean(pickingSketchPlane) ||
@@ -446,6 +449,9 @@ export function Viewport() {
       edgeTreatmentTooltip: t('edgeTreatment.dragTooltip'),
       edgeTreatmentRadiusTooltip: t('edgeTreatment.radiusTooltip'),
       edgeTreatmentDistanceTooltip: t('edgeTreatment.distanceTooltip'),
+      threadLength: t('handles.threadLength'),
+      threadSecond: t('handles.threadSecond'),
+      threadOffset: t('handles.threadOffset'),
       revolveStart: t('quick.revolveStartTooltip'),
       revolveEnd: t('quick.revolveEndTooltip'),
       move: t('handles.move'),
@@ -522,10 +528,13 @@ export function Viewport() {
         tooltip: handle.tooltip,
         ...(handle.kind ? { kind: handle.kind } : {}),
         ...(handle.axis ? { axis: handle.axis } : {}),
-        ...(handle.fixedLengthPx ? { fixedLengthPx: handle.fixedLengthPx } : {}),
+        // Zero is a length of its own here: a grip that sits on its point.
+        ...(handle.fixedLengthPx !== undefined ? { fixedLengthPx: handle.fixedLengthPx } : {}),
         ...(handle.shaft ? { shaft: handle.shaft } : {}),
         ...(handle.tipOnly ? { tipOnly: handle.tipOnly } : {}),
-        ...(handle.endGapPx ? { endGapPx: handle.endGapPx } : {}),
+        ...(handle.guide !== undefined ? { guide: handle.guide } : {}),
+        ...(handle.ring ? { ring: handle.ring } : {}),
+        ...(handle.endGapPx !== undefined ? { endGapPx: handle.endGapPx } : {}),
         ...(handle.arc ? { arc: handle.arc } : {}),
         ...(handle.orbit ? { orbit: handle.orbit } : {}),
         // The grip of a path rides inside the route of the copies: without it
@@ -662,6 +671,26 @@ export function Viewport() {
             origin: pick.origin,
           });
           if (ref) store.toggleShellFace(ui.pickingShellFaces, ref);
+          return;
+        }
+        if (ui.pickingThreadFaces) {
+          if (pick?.kind !== 'body-face') return;
+          const body = activeModel(store.project).bodies.find(
+            (candidate) => candidate.id === pick.bodyId,
+          );
+          if (!body || body.kind === 'mesh') return;
+          const kernelState = useKernelStore.getState();
+          const mark = kernelState.preview?.bodies.find(
+            (candidate) => candidate.id === pick.bodyId,
+          );
+          if (mark?.kind === 'added') return;
+          const mesh = mark?.baseMesh ?? kernelState.meshes[pick.bodyId];
+          const picked = threadFaceRefFromPick(mesh, pick.bodyId, Number(pick.faceId));
+          if (!picked) {
+            ui.showToast('errors.THREAD_NOT_CYLINDRICAL', 'error');
+            return;
+          }
+          store.toggleThreadFace(ui.pickingThreadFaces, picked.ref, picked.external);
           return;
         }
         if (ui.pickingSketchPlane) {
@@ -1639,6 +1668,7 @@ export function Viewport() {
         Boolean(pickingExtrude) ||
         Boolean(pickingEdges) ||
         Boolean(pickingShellFaces) ||
+        Boolean(pickingThreadFaces) ||
         Boolean(pickingSketchPlane) ||
         Boolean(pickingSectionFace) ||
         Boolean(pickingRevolveAxis) ||
@@ -1676,6 +1706,7 @@ export function Viewport() {
     pickingEdges,
     pickingShellBodies,
     pickingShellFaces,
+    pickingThreadFaces,
     pickingBooleanBodies,
     pickingBooleanTools,
     pickingRevolveAxis,

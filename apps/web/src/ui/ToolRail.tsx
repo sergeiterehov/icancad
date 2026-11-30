@@ -21,6 +21,7 @@ import { booleanInputFromSelection } from '../quick/boolean';
 import { edgeTreatmentTargetFromSelection } from '../quick/edgeTreatment';
 import { extrudeInputFromSelection } from '../quick/extrude';
 import { shellInputFromSelection } from '../quick/shell';
+import { threadInputFromSelection } from '../quick/thread';
 import { sketchPlaneFromSelection } from '../sketch/facePlane';
 import { useDocumentStore } from '../stores/documentStore';
 import { useKernelStore } from '../stores/kernelStore';
@@ -28,7 +29,7 @@ import { toggleContextMenu } from './ContextMenu';
 import { useUiStore } from '../stores/uiStore';
 import { IconButton } from './Controls';
 import { EdgeToolIcon } from './edgeIcons';
-import { ShellIcon, SketchIcon } from './featureIcons';
+import { ShellIcon, SketchIcon, ThreadIcon } from './featureIcons';
 import { SectionTool } from './SectionTool';
 
 export function ToolRail() {
@@ -41,6 +42,7 @@ export function ToolRail() {
   const addExtrude = useDocumentStore((state) => state.addExtrude);
   const addEdgeTreatment = useDocumentStore((state) => state.addEdgeTreatment);
   const addShell = useDocumentStore((state) => state.addShell);
+  const addThread = useDocumentStore((state) => state.addThread);
   const addBoolean = useDocumentStore((state) => state.addBoolean);
   const addArray = useDocumentStore((state) => state.addArray);
   const addPrimitive = useDocumentStore((state) => state.addPrimitive);
@@ -253,6 +255,23 @@ export function ToolRail() {
         }}
       >
         <ShellIcon size={17} />
+      </IconButton>
+
+      <IconButton
+        label={t('tools.thread')}
+        tooltip={t('tools.thread')}
+        onClick={() => {
+          const store = useDocumentStore.getState();
+          const input = threadInputFromSelection(
+            activeModel(store.project),
+            store.selection,
+            useKernelStore.getState().meshes,
+          );
+          const id = addThread(t('features.thread'), input ?? undefined);
+          if (id && !input) useUiStore.getState().setPickingThreadFaces(id);
+        }}
+      >
+        <ThreadIcon size={17} />
       </IconButton>
 
       <IconButton

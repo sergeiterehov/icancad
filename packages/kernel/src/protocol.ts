@@ -47,6 +47,28 @@ export interface FacePlane {
   normal: Vec3;
 }
 
+/**
+ * The cylinder a face lies on, measured on the surface rather than on its
+ * triangles. A thread can only run on a full cylindrical face, so the picking
+ * code reads this to offer the operation and the rebuild passes it to the
+ * kernel.
+ */
+export interface FaceCylinder {
+  /** Point on the axis; `start`/`end` are measured from it along `axis`. */
+  origin: Vec3;
+  axis: Vec3;
+  radius: number;
+  /** Axial range of the face, in millimetres along the axis. */
+  start: number;
+  end: number;
+  /** Angular range and whether the face wraps a whole turn. */
+  uStart: number;
+  uEnd: number;
+  full: boolean;
+  /** The face normal points away from the axis, so material lies inside. */
+  external: boolean;
+}
+
 export interface TessellationResult {
   positions: Float32Array;
   normals: Float32Array;
@@ -65,6 +87,8 @@ export interface TessellationResult {
   faceOwners?: string[];
   /** Exact plane of every flat face, aligned with `faceIds`; null when curved. */
   facePlanes?: (FacePlane | null)[];
+  /** Exact cylinder of every cylindrical face, aligned with `faceIds`. */
+  faceCylinders?: (FaceCylinder | null)[];
 }
 
 export interface ShapeStats {
@@ -294,6 +318,80 @@ export interface MakeFaceRevolveParams {
   endAngle: number;
 }
 
+/** A cylindrical face a thread runs on, read from the exact surface. */
+export interface ThreadFaceInput {
+  /** OCCT face traversal index, the same one tessellation reports. */
+  faceId: number;
+  radius: number;
+  axisOrigin: Vec3;
+  axis: Vec3;
+  /** Axial range of the face, in millimetres along `axis`. */
+  start: number;
+  end: number;
+  /** True when the material lies inside the cylinder (a boss, not a hole). */
+  external: boolean;
+}
+
+export interface MakeThreadParams {
+  shapeId: string;
+  /** Scope of the operation, used for the faces it creates. */
+  name?: string;
+  sourceShapeId: string;
+  mode: 'cut' | 'add';
+  faces: ThreadFaceInput[];
+  /** Millimetres between turns. */
+  pitch: number;
+  /** Included flank angle, in degrees. */
+  angle: number;
+  /** Radial height of the profile, in millimetres. */
+  height: number;
+  /** Axial width of the material crest, in millimetres. */
+  crestFlat: number;
+  /** Radial rounding of the groove bottom or rib base; 0 keeps the corner. */
+  rootRadius: number;
+  /** Radial play that shortens the effective thread height. */
+  allowance: number;
+  hand: 'right' | 'left';
+  /** Requested thread length along the axis, in millimetres. */
+  length: number;
+  /** Shift of the start along the axis; negative starts before the face. */
+  offset: number;
+  inverted: boolean;
+  through: boolean;
+  /** How far the tool runs past the thread ends, so a cut opens cleanly. */
+  overrun: number;
+  /**
+   * The second direction: how far the thread keeps going the other way from its
+   * start, which is how a groove is walked down a chamfer. Zero keeps the first
+   * section exactly at the start.
+   */
+  second?: number;
+  /** How far the tool reaches into the material to avoid coincident faces. */
+  overlap: number;
+  /**
+   * Nominal major diameter of a standard size. When set, the thread is that
+   * size whatever face it was picked from: the surface is turned down (cut) or
+   * built up (add) to it before the groove is made. Absent follows the face.
+   */
+  diameter?: number;
+  /** Samples of the helical spine per turn; the app uses a coarse preview. */
+  sectionsPerTurn?: number;
+  /** Keep the tool as a shape of its own for the delta preview. */
+  ghost?: boolean;
+}
+
+export interface MakeThreadResult {
+  shapeId: string;
+  stats: ShapeStats;
+  /** Length actually threaded after the face and parameters are applied. */
+  appliedLength: number;
+  turns: number;
+  /** Compound of the thread tools, for the red/green delta preview. */
+  toolShapeId?: string;
+  /** Source face index of every result face, or -1 for a threaded one. */
+  facesFromBase?: number[];
+}
+
 export interface BooleanParams {
   shapeId: string;
   /** Scope of the operation, used for the faces it creates. */
@@ -509,6 +607,10 @@ export type KernelErrorCode =
   | 'EDGE_TREATMENT_FAILED'
   | 'SHELL_FAILED'
   | 'OFFSET_FAILED'
+  | 'THREAD_FAILED'
+  | 'THREAD_NOT_CYLINDRICAL'
+  | 'THREAD_PROFILE_INVALID'
+  | 'THREAD_TOO_SHORT'
   | 'NOT_IMPLEMENTED'
   | 'OP_FAILED';
 
@@ -520,6 +622,7 @@ export type KernelRequestPayload =
   | { type: 'make-face-prism'; params: MakeFacePrismParams }
   | { type: 'make-revolve'; params: MakeRevolveParams }
   | { type: 'make-face-revolve'; params: MakeFaceRevolveParams }
+  | { type: 'make-thread'; params: MakeThreadParams }
   | { type: 'boolean'; params: BooleanParams }
   | { type: 'boolean-all'; params: BooleanAllParams }
   | { type: 'split-solids'; params: SplitSolidsParams }

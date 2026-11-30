@@ -78,6 +78,7 @@ export type FeatureType =
   | 'edge-treatment'
   | 'array'
   | 'boolean'
+  | 'thread'
   | 'delete-body'
   | 'transform';
 
@@ -543,6 +544,62 @@ export interface EdgeTreatmentFeature extends FeatureBase {
   size: ParamValue;
 }
 
+export type ThreadMode = 'cut' | 'add';
+export type ThreadHand = 'right' | 'left';
+export type ThreadStandard = 'iso-metric' | 'unified' | 'whitworth' | 'trapezoidal' | 'custom';
+
+/**
+ * The profile of a thread, in the terms a machinist reads it: pitch, flank
+ * angle, radial height and the flat at the crest. The width of the groove
+ * bottom follows from them, so a standard is a preset of these fields rather
+ * than a branch in the geometry code.
+ */
+export interface ThreadProfile {
+  standard: ThreadStandard;
+  /** Preset id, such as `M10x1.5`; absent for a custom profile. */
+  size?: string;
+  /** Millimetres between turns. */
+  pitch: ParamValue;
+  /** Included flank angle, in degrees. */
+  angle: ParamValue;
+  /** Radial depth from the crest to the root, in millimetres. */
+  height: ParamValue;
+  /** Axial width of the material crest, in millimetres. */
+  crestFlat: ParamValue;
+  /** Rounding of the root, in millimetres; 0 keeps the sharp corner. */
+  rootRadius: ParamValue;
+  /** Radial play that shortens the effective thread height. */
+  allowance: ParamValue;
+}
+
+/**
+ * A thread cut into or grown out of cylindrical faces. The tool is anchored to
+ * the picked surface: `cut` removes a helical groove into the material and
+ * `add` grows a helical rib out of it, so the same operation threads a bolt, a
+ * nut, a boss or a hole without a separate mode per shape.
+ */
+export interface ThreadFeature extends FeatureBase {
+  type: 'thread';
+  mode: ThreadMode;
+  hand: ThreadHand;
+  /** Cylindrical faces the thread runs on, in pick order. */
+  faceRefs: BodyFaceRef[];
+  profile: ThreadProfile;
+  /** Thread length along the axis; empty or zero threads the whole face. */
+  length: ParamValue;
+  /**
+   * The second direction: how far the thread keeps going the other way from its
+   * start. Zero starts it exactly at the offset.
+   */
+  secondLength: ParamValue;
+  /** Thread the whole remaining face. */
+  through: boolean;
+  /** Start shift along the axis; negative starts before the face. */
+  offset: ParamValue;
+  /** Start from the other end of the cylinder. */
+  inverted: boolean;
+}
+
 /**
  * A boolean operation between two lists of bodies (ADR 0036). It never changes
  * its inputs: the result is a new body, and each list decides whether its
@@ -684,6 +741,7 @@ export type Feature =
   | EdgeTreatmentFeature
   | ArrayFeature
   | BooleanFeature
+  | ThreadFeature
   | DeleteBodyFeature
   | TransformFeature;
 
@@ -773,7 +831,7 @@ export interface FeatureGroup {
 export type SuperObject = Model;
 
 export interface Project {
-  schemaVersion: 9;
+  schemaVersion: 10;
   id: string;
   name: string;
   units: 'mm';

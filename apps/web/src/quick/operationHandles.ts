@@ -12,6 +12,7 @@ import {
   type RevolveSpec,
   type SketchFeature,
   type SketchFrame,
+  type ThreadFeature,
   type Vec3,
 } from '@icancad/model';
 import type { SelectionItem } from '../stores/documentStore';
@@ -20,6 +21,7 @@ import type { SceneArcHandle } from '../viewport/handle';
 import { resolveRevolveAxis, revolveAngles } from '../sketch/revolveAxis';
 import {
   QuickEdgeTreatmentDrag,
+  QuickThreadDrag,
   QuickExtrudeDrag,
   RevolveAngleDrag,
   type ExtrudeHandleAxis,
@@ -43,6 +45,7 @@ import { arrayHandles } from './arrayHandles';
 import { sketchRotationHandles } from './sketchRotationHandles';
 import { transformHandles } from './transformHandles';
 import { quickTargetKey, type QuickTargetGeometry } from './types';
+import { threadFaceGeometry } from './thread';
 
 /** A drag started by an operation handle. */
 export interface OperationHandleDrag {
@@ -92,7 +95,9 @@ export interface OperationHandle {
    * A move grip is a circle, a scale grip a yellow square, a stepped grip a
    * ball; every other handle is an arrow.
    */
-  kind?: 'arrow' | 'move' | 'ball' | 'square';
+  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring';
+  /** Present on a ring: the circle it traces on the surface of a cylinder. */
+  ring?: { center: Vec3; axis: Vec3; radius: number };
   /** Translation arrows and rotation rings take the colour of their world axis. */
   axis?: 'x' | 'y' | 'z';
   /** A short translation arrow keeps its screen length instead of a model size. */
@@ -101,6 +106,8 @@ export interface OperationHandle {
   shaft?: 'solid' | 'dashed';
   /** Only the arrowhead is grabbable; the shaft is just a dimension line. */
   tipOnly?: boolean;
+  /** A ball rides a dashed guide to its value; false leaves it bare. */
+  guide?: boolean;
   /** Screen distance the arrow stops short of its value, for a grip beside it. */
   endGapPx?: number;
   beginDrag(): OperationHandleDrag;
@@ -135,6 +142,10 @@ export interface OperationHandleContext {
     /** What the handle of an existing operation changes. */
     edgeTreatmentRadiusTooltip: string;
     edgeTreatmentDistanceTooltip: string;
+    /** Thread length and start offset grips. */
+    threadLength: string;
+    threadSecond: string;
+    threadOffset: string;
     /** The two ends of a revolve sweep. */
     revolveStart: string;
     revolveEnd: string;
@@ -199,11 +210,15 @@ export function operationHandles(context: OperationHandleContext): OperationHand
   return [
     ...extrudeHandles(context),
     ...edgeTreatmentHandles(context),
+    ...threadHandles(context),
     ...primitiveHandles(context),
     ...arrayHandles(context),
     ...sketchRotationHandles(context),
     ...transformHandles(context),
-  ].filter((handle) => handle.enabled);
+    // A disabled grip is one a formula drives, and it has nothing to drag; a
+    // tick is drawn but never grabbed, so it is the one disabled handle that
+    // still belongs on screen.
+  ].filter((handle) => handle.enabled || handle.kind === 'ring');
 }
 
 function selectedExtrude(context: OperationHandleContext): ExtrudeFeature | undefined {
@@ -340,6 +355,152 @@ function normalized(vector: Vec3): Vec3 | null {
   const length = Math.hypot(vector[0], vector[1], vector[2]);
   if (!Number.isFinite(length) || length < 1e-9) return null;
   return [vector[0] / length, vector[1] / length, vector[2] / length];
+}
+
+function perpendicularTo(normal: Vec3): Vec3 {
+  const axes: Vec3[] = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  const aligned = (axis: Vec3) => Math.abs(dot(axis, normal));
+  let base = axes[0]!;
+  for (const axis of axes) if (aligned(axis) < aligned(base)) base = axis;
+  return normalized(cross(base, normal)) ?? [0, 1, 0];
+}
+
+/** Length and start-offset grips of a selected thread. */
+function threadHandles(context: OperationHandleContext): OperationHandle[] {
+  if (context.selection.length !== 1 || context.selection[0]?.kind !== 'feature') return [];
+  const feature = context.project.features.find(
+    (candidate): candidate is ThreadFeature =>
+      candidate.id === context.selection[0]?.id &&
+      candidate.type === 'thread' &&
+      !candidate.suppressed,
+  );
+  if (!feature) return [];
+  const resolved = resolvedFeature(feature);
+  if (!resolved || feature.faceRefs.length === 0) return [];
+  const ref = feature.faceRefs[0]!;
+  const mesh = { ...context.meshes, ...context.baseMeshes }[ref.bodyId];
+  const frame = threadFaceGeometry(mesh, ref);
+  if (!frame) return [];
+  const axis = normalized(frame.axis);
+  if (!axis) return [];
+  const sign = feature.inverted ? -1 : 1;
+  const direction: Vec3 = [axis[0] * sign, axis[1] * sign, axis[2] * sign];
+  const radial = perpendicularTo(axis);
+  const at = (coordinate: number): Vec3 => [
+    frame.origin[0] + axis[0] * coordinate + radial[0] * frame.radius,
+    frame.origin[1] + axis[1] * coordinate + radial[1] * frame.radius,
+    frame.origin[2] + axis[2] * coordinate + radial[2] * frame.radius,
+  ];
+  const start = feature.inverted
+    ? frame.end - resolved.offset
+    : frame.start + resolved.offset;
+  const faceLength = Math.abs(frame.end - frame.start);
+  const length = feature.through ? Math.max(0.1, faceLength - resolved.offset) : resolved.length;
+  // Half the width of the material the tool takes: the groove mouth of a cut,
+  // the crest land of a rib. The rings sit on those planes.
+  const pitch = Number(resolved.profile.pitch) || 1;
+  const crestFlat = Math.max(0, Number(resolved.profile.crestFlat) || 0);
+  const mouth =
+    feature.mode === 'cut'
+      ? Math.max(0.01, pitch - crestFlat)
+      : Math.max(0.01, crestFlat);
+  const half = mouth / 2;
+  return [
+    {
+      id: `thread:${feature.id}:length`,
+      origin: at(start),
+      direction,
+      value: length,
+      enabled: !isDriven(feature, 'length'),
+      tooltip: context.labels.threadLength,
+      beginDrag: () => {
+        const drag = new QuickThreadDrag(feature.id, 'length');
+        drag.start();
+        return drag;
+      },
+    },
+    {
+      // The second direction is an arrow like the first one, only pointing the
+      // other way: a groove dragged down a chamfer.
+      id: `thread:${feature.id}:second`,
+      origin: at(start),
+      direction: [-direction[0], -direction[1], -direction[2]],
+      value: resolved.secondLength,
+      enabled: !isDriven(feature, 'secondLength'),
+      tooltip: context.labels.threadSecond,
+      beginDrag: () => {
+        const drag = new QuickThreadDrag(feature.id, 'second');
+        drag.start();
+        return drag;
+      },
+    },
+    {
+      // The start itself is the grip: the ball sits where the thread really
+      // begins and moving it is the offset. At zero it rests on the tick.
+      id: `thread:${feature.id}:start`,
+      kind: 'ball',
+      thickness: 1,
+      guide: false,
+      // A place marker, not a distance: the ball sits on the point itself.
+      fixedLengthPx: 0,
+      origin: at(start),
+      direction,
+      value: 0,
+      enabled: !isDriven(feature, 'offset'),
+      tooltip: context.labels.threadOffset,
+      beginDrag: () => {
+        const drag = new QuickThreadDrag(feature.id, 'offset');
+        drag.start();
+        return drag;
+      },
+    },
+    // The ring: a dashed circle on the surface at an axial position, so the
+    // start and the end read on the part itself instead of across the viewport.
+    ...(
+      [
+        {
+          key: 'face',
+          coordinate: feature.inverted ? frame.end : frame.start,
+          tooltip: context.labels.threadOffset,
+        },
+        // The tool starts half a groove mouth before its first section and ends
+        // half a mouth after its last one, so the rings mark where the material
+        // is really touched rather than the nominal ends of the sweep.
+        {
+          key: 'start',
+          coordinate: start - sign * (resolved.secondLength + half),
+          tooltip: context.labels.threadLength,
+        },
+        {
+          key: 'end',
+          coordinate: start + sign * (length + half),
+          tooltip: context.labels.threadLength,
+        },
+      ] as const
+    ).map((ring) => ({
+      id: `thread:${feature.id}:ring:${ring.key}`,
+      kind: 'ring' as const,
+      origin: at(ring.coordinate),
+      direction,
+      value: 0,
+      ring: {
+        center: [
+          frame.origin[0] + axis[0] * ring.coordinate,
+          frame.origin[1] + axis[1] * ring.coordinate,
+          frame.origin[2] + axis[2] * ring.coordinate,
+        ] as Vec3,
+        axis,
+        radius: frame.radius,
+      },
+      enabled: false,
+      tooltip: ring.tooltip,
+      beginDrag: () => new QuickThreadDrag(feature.id, 'offset'),
+    })),
+  ];
 }
 
 function revolveArcFrame(

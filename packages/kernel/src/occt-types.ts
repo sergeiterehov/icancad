@@ -213,6 +213,7 @@ export interface OcctVertexMaker {
 export interface OcctThruSectionsMaker {
   AddWire(wire: OcctShape): void;
   AddVertex(vertex: OcctShape): void;
+  CheckCompatibility(enabled: boolean): void;
   Build(): void;
   IsDone(): boolean;
   Shape(): OcctShape;
@@ -249,6 +250,53 @@ export interface OcctThickSolidMaker extends OcctFaceMapper {
   Build(): void;
   IsDone(): boolean;
   Shape(): OcctShape;
+}
+
+/** A `gp_Ax1`: a point and a direction, the line a cylinder turns around. */
+export interface OcctAxis1 {
+  Location(): OcctPoint;
+  Direction(): OcctDirection3;
+  delete?: () => void;
+}
+
+/** A `gp_Cylinder`: the exact surface a cylindrical face lies on. */
+export interface OcctCylinderSurface {
+  Axis(): OcctAxis1;
+  Location(): OcctPoint;
+  Radius(): number;
+  Position(): OcctAxis3;
+  delete?: () => void;
+}
+
+/** `BRepOffsetAPI_MakePipeShell`: sweeps a closed wire along a spine. */
+export interface OcctPipeShellMaker {
+  SetMode_1(frenet: boolean): void;
+  Add_1(profile: OcctShape, withContact: boolean, withCorrection: boolean): void;
+  Build(): void;
+  IsDone(): boolean;
+  MakeSolid(): void;
+  Shape(): OcctShape;
+  delete?: () => void;
+}
+
+/** A boolean built from lists of arguments and tools, not just two shapes. */
+export interface OcctBooleanListMaker {
+  SetArguments(list: OcctShapeListMaker): void;
+  SetTools(list: OcctShapeListMaker): void;
+  Build(): void;
+  IsDone(): boolean;
+  Shape(): OcctShape;
+  SetNonDestructive?(enabled: boolean): void;
+  SimplifyResult?(unifyEdges: boolean, unifyFaces: boolean, tolerance: number): void;
+}
+
+/** `BRepBuilderAPI_Sewing`: welds faces into a shell. */
+export interface OcctSewingMaker {
+  Add(shape: OcctShape): void;
+  Perform(progress: unknown): void;
+  SewedShape(): OcctShape;
+  NbFreeEdges(): number;
+  delete?: () => void;
 }
 
 /** Shared surface of `BRepFilletAPI_MakeFillet` and `MakeChamfer`. */
@@ -343,9 +391,17 @@ export interface OcctBindings {
    * stays where it is.
    */
   HEAPU8?: { buffer: ArrayBuffer };
+  BRepBuilderAPI_Copy_2: new (shape: OcctShape, copyGeom: boolean, copyMesh: boolean) => OcctShapeMaker;
   BRepPrimAPI_MakeBox_1: new (dx: number, dy: number, dz: number) => OcctShapeMaker;
   BRepPrimAPI_MakeBox_2: new (
     origin: OcctPoint3,
+    dx: number,
+    dy: number,
+    dz: number,
+  ) => OcctShapeMaker;
+  /** A box in an arbitrary frame: the planes square to a thread's own axis. */
+  BRepPrimAPI_MakeBox_4: new (
+    frame: unknown,
     dx: number,
     dy: number,
     dz: number,
@@ -381,6 +437,7 @@ export interface OcctBindings {
   TopAbs_ShapeEnum: {
     TopAbs_FACE: number;
     TopAbs_EDGE: number;
+    TopAbs_WIRE: number;
     TopAbs_SHELL: number;
     TopAbs_SOLID: number;
     TopAbs_SHAPE: number;
@@ -393,6 +450,7 @@ export interface OcctBindings {
   };
   GeomAbs_SurfaceType: {
     GeomAbs_Plane: unknown;
+    GeomAbs_Cylinder: unknown;
   };
   BRepAdaptor_Surface_2: new (
     face: OcctShape,
@@ -400,6 +458,11 @@ export interface OcctBindings {
   ) => {
     GetType(): unknown;
     Plane(): OcctPlane;
+    Cylinder(): OcctCylinderSurface;
+    FirstUParameter(): number;
+    LastUParameter(): number;
+    FirstVParameter(): number;
+    LastVParameter(): number;
     delete?: () => void;
   };
   /** The frame the standard XY plane sits in, so a face can be measured flat. */
@@ -422,7 +485,27 @@ export interface OcctBindings {
     Edge_1(shape: OcctShape): OcctShape;
     Shell_1(shape: OcctShape): OcctShape;
     Solid_1(shape: OcctShape): OcctShape;
+    Wire_1(shape: OcctShape): OcctShape;
   };
+  /** `BRepBuilderAPI_Sewing`: welds faces that meet within a tolerance. */
+  BRepBuilderAPI_Sewing: new (
+    tolerance: number,
+    workingBoundary: boolean,
+    freeBoundaryCut: boolean,
+    multipleEdges: boolean,
+    degeneratedEdges: boolean,
+  ) => OcctSewingMaker;
+  /** The wires left free by a shell, i.e. its openings. */
+  ShapeAnalysis_FreeBounds_2: new (
+    shape: OcctShape,
+    tolerance: number,
+    splitClosed: boolean,
+    splitCommon: boolean,
+  ) => {
+    GetClosedWires(): OcctShape;
+    GetOpenWires(): OcctShape;
+  };
+  Handle_Message_ProgressIndicator_1: new () => unknown;
   TopoDS_Compound: new () => OcctShape;
   /** `BRep_Builder`: gathers shapes into one compound, which a boolean takes. */
   BRep_Builder: new () => {
@@ -481,14 +564,40 @@ export interface OcctBindings {
   ) => unknown;
   /** An `Handle_Geom_Curve`, which is what a curve edge is built from. */
   Handle_Geom_Curve_2: new (curve: unknown) => unknown;
+  /** `GeomAPI_PointsToBSpline`: one smooth curve through sampled points. */
+  GeomAPI_PointsToBSpline_2: new (
+    points: OcctValueArray<OcctPoint3>,
+    minDegree: number,
+    maxDegree: number,
+    continuity: unknown,
+    tolerance: number,
+  ) => { IsDone(): boolean; Curve(): { get(): unknown } };
+  GeomAbs_Shape: {
+    GeomAbs_C0: unknown;
+    GeomAbs_G1: unknown;
+    GeomAbs_C1: unknown;
+    GeomAbs_G2: unknown;
+    GeomAbs_C2: unknown;
+    GeomAbs_C3: unknown;
+    GeomAbs_CN: unknown;
+  };
   /** An edge over an exact curve of any kind. */
   BRepBuilderAPI_MakeEdge_24: new (curve: unknown) => {
+    IsDone(): boolean;
+    Edge(): OcctShape;
+  };  /** The same edge, trimmed between two curve parameters. */
+  BRepBuilderAPI_MakeEdge_25: new (
+    curve: unknown,
+    firstParameter: number,
+    lastParameter: number,
+  ) => {
     IsDone(): boolean;
     Edge(): OcctShape;
   };
   gp_Dir_4: new (x: number, y: number, z: number) => unknown;
   gp_Vec_4: new (x: number, y: number, z: number) => unknown;
   gp_Ax2_2: new (origin: OcctPoint3, direction: unknown, xDirection: unknown) => unknown;
+  gp_Ax2_3: new (origin: OcctPoint3, direction: unknown) => unknown;
   gp_Circ_2: new (axis: unknown, radius: number) => unknown;
   gp_Elips_2: new (axis: unknown, majorRadius: number, minorRadius: number) => unknown;
   BRepBuilderAPI_MakeEdge_3: new (from: OcctPoint3, to: OcctPoint3) => { Edge(): OcctShape };
@@ -533,6 +642,12 @@ export interface OcctBindings {
   BRepAlgoAPI_Fuse_3: new (a: OcctShape, b: OcctShape) => OcctBooleanMaker;
   BRepAlgoAPI_Cut_3: new (a: OcctShape, b: OcctShape) => OcctBooleanMaker;
   BRepAlgoAPI_Common_3: new (a: OcctShape, b: OcctShape) => OcctBooleanMaker;
+  /** A boolean over lists: one argument shape and many tools in one pass. */
+  BRepAlgoAPI_Cut_1: new () => OcctBooleanListMaker;
+  BRepAlgoAPI_Fuse_1: new () => OcctBooleanListMaker;
+  TopTools_ListOfShape_1: new () => OcctShapeListMaker;
+  /** A closed profile swept along a spine; `MakeSolid` closes the ends. */
+  BRepOffsetAPI_MakePipeShell: new (spine: OcctShape) => OcctPipeShellMaker;
   ShapeUpgrade_UnifySameDomain_2: new (
     shape: OcctShape,
     unifyEdges: boolean,
@@ -554,7 +669,6 @@ export interface OcctBindings {
     IsValid_2(): boolean;
   };
   BRepOffsetAPI_MakeThickSolid_1: new () => OcctThickSolidMaker;
-  TopTools_ListOfShape_1: new () => OcctShapeListMaker;
   BRepBuilderAPI_MakeSolid_3: new (shell: OcctShape) => {
     IsDone(): boolean;
     Solid(): OcctShape;

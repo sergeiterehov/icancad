@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { isFormula, type ParamValue } from '@icancad/model';
-import { TriangleAlert, X } from 'lucide-react';
+import { CircleHelp, TriangleAlert, X } from 'lucide-react';
 import {
   createContext,
   useCallback,
@@ -15,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Tooltip } from './Tooltip';
 import { formatNumber } from './format';
@@ -47,6 +48,106 @@ export function IconButton({
         {children}
       </button>
     </Tooltip>
+  );
+}
+
+/**
+ * A `?` button and the panel it opens. A handful of read-only numbers that would
+ * otherwise take a block of the inspector sits behind it instead.
+ */
+export function InfoPopover({
+  label,
+  title,
+  rows,
+}: {
+  label: string;
+  title?: string;
+  rows: Array<{ icon?: ReactNode; label: string; value: ReactNode }>;
+}) {
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number }>({ left: -9999, top: 0 });
+
+  useEffect(() => {
+    if (!open) return;
+    // The panel hangs off the right of its button, but it must stay on screen:
+    // it is measured once it is in the document and then pulled back inside the
+    // viewport on both axes.
+    const anchor = anchorRef.current?.getBoundingClientRect();
+    const panel = popoverRef.current?.getBoundingClientRect();
+    if (anchor && panel) {
+      const margin = 8;
+      const left = Math.max(
+        margin,
+        Math.min(anchor.right - panel.width, window.innerWidth - panel.width - margin),
+      );
+      const top = Math.max(
+        margin,
+        Math.min(anchor.bottom + 6, window.innerHeight - panel.height - margin),
+      );
+      setPosition({ left, top });
+    }
+    // The panel is a dialog, not a hover hint: it stays until the pointer lands
+    // somewhere else, Escape is pressed, or the window moves under it.
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (popoverRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    const dismiss = () => setOpen(false);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', dismiss);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [open]);
+
+  return (
+    <span className="info-popover-anchor" ref={anchorRef}>
+      <IconButton
+        label={label}
+        tooltip={label}
+        active={open}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <CircleHelp size={13} />
+      </IconButton>
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label={title ?? label}
+            className="kernel-popover info-popover"
+            style={position}
+          >
+            {title && <span className="kernel-popover-title">{title}</span>}
+            <div className="kernel-rows">
+              {rows.map((row) => (
+                <div key={row.label} className="kernel-row">
+                  <span className="kernel-row-icon">
+                    {row.icon}
+                    {row.label}
+                  </span>
+                  <span>{row.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </span>
   );
 }
 
@@ -378,7 +479,8 @@ export function PanelSection({
   className,
   children,
 }: {
-  title: string;
+  /** Omitted when the control above already names the section. */
+  title?: string;
   count?: number;
   icon?: ReactNode;
   action?: ReactNode;
@@ -824,8 +926,11 @@ export function ParamField({
   resolved,
   suffix,
   allowNegative,
+  allowZero,
+  blankValue,
   warning,
   error,
+  placeholder,
   onCommit,
 }: {
   axis?: string;
@@ -844,6 +949,15 @@ export function ParamField({
   warning?: string;
   /** Formula diagnostic shown in red; the field stays editable. */
   error?: string;
+  /** Shown while the field is empty, which is how a size stays unset. */
+  placeholder?: string;
+  /** Zero is a value of its own here, not an input mistake. */
+  allowZero?: boolean;
+  /**
+   * The number an empty field stands for. That number reads as an empty field,
+   * so the placeholder names it rather than the field showing a bare zero.
+   */
+  blankValue?: number;
   onCommit: (value: ParamValue) => void;
 }) {
   const { i18n } = useTranslation();
@@ -853,13 +967,16 @@ export function ParamField({
   const text = paramText(value);
   // A driven field shows what it computes, in the accent colour; its formula
   // appears only while the field is being edited.
+  const blank = blankValue !== undefined && typeof value === 'number' && value === blankValue;
   const display = error
     ? '—'
     : formula
       ? computed === undefined
         ? '—'
         : formatNumber(computed, locale, 2)
-      : text;
+      : blank
+        ? ''
+        : text;
   const [draft, setDraft] = useState(display);
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -892,7 +1009,8 @@ export function ParamField({
   // The whole visit to the field is one edit, like the plain numeric field.
   useEffect(() => () => endApplyGesture(), [endApplyGesture]);
 
-  const accepts = (next: number) => Number.isFinite(next) && (allowNegative || next > 0);
+  const accepts = (next: number) =>
+    Number.isFinite(next) && (allowNegative || (allowZero ? next >= 0 : next > 0));
 
   const commit = () => {
     endApplyGesture();
@@ -912,13 +1030,16 @@ export function ParamField({
       setDraft(`${FORMULA_PREFIX}${source}`);
       return;
     }
-    const parsed = parseNumber(text);
+    // An emptied field keeps the number it stands for, which is how "no length"
+    // and "no second direction" are written down.
+    const cleared = text === '' && blankValue !== undefined;
+    const parsed = cleared ? blankValue! : parseNumber(text);
     if (!accepts(parsed)) {
       setDraft(paramText(current.value));
       return;
     }
     if (typeof current.value !== 'number' || parsed !== current.value) current.onCommit(parsed);
-    setDraft(String(parsed));
+    setDraft(cleared ? '' : String(parsed));
   };
 
   // A formula scrolls the panel instead of stepping its value.
@@ -976,6 +1097,7 @@ export function ParamField({
           spellCheck={false}
           aria-label={label}
           aria-invalid={error ? true : undefined}
+          placeholder={placeholder}
           value={draft}
           onChange={(event) => {
             stepping.current = false;

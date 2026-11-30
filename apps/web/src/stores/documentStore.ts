@@ -51,7 +51,10 @@ import {
   type ArrayPath,
   type ArrayRotationAxis,
   type ParamValue,
+  type ThreadFeature,
+  type ThreadProfile,
   type TransformFeature,
+  defaultThreadProfile,
 } from '@icancad/model';
 import type { StepBodyInfo } from '@icancad/kernel';
 import { sketchTopology } from '@icancad/sketch';
@@ -61,6 +64,7 @@ import { i18n } from '../i18n';
 import { defaultPrimitiveFeature } from '../primitive/params';
 import { arraySourceOperation } from '../quick/array';
 import { defaultTransform, type TransformInput } from '../quick/transform';
+import type { ThreadTarget } from '../quick/thread';
 import { useKernelStore, isModelRebuilding } from './kernelStore';
 import { useUiStore } from './uiStore';
 
@@ -150,6 +154,13 @@ interface DocumentState {
   addExtrude: (name: string, input?: ExtrudeStart) => string | null;
   addEdgeTreatment: (name: string, input?: EdgeTreatmentInput) => string | null;
   addShell: (name: string, input?: ShellInput) => string | null;
+  addThread: (name: string, input?: ThreadTarget) => string | null;
+  setThreadMode: (featureId: string, mode: ThreadFeature['mode']) => void;
+  setThreadHand: (featureId: string, hand: ThreadFeature['hand']) => void;
+  setThreadInverted: (featureId: string, inverted: boolean) => void;
+  setThreadThrough: (featureId: string, through: boolean) => void;
+  setThreadProfile: (featureId: string, patch: Partial<ThreadProfile>) => void;
+  toggleThreadFace: (featureId: string, ref: BodyFaceRef, external?: boolean) => void;
   addBoolean: (name: string, input?: BooleanInput) => string | null;
   setBooleanOp: (featureId: string, op: BooleanFeature['op']) => void;
   /** Adds a body to one list and takes it out of the other. */
@@ -590,6 +601,8 @@ function nothingConfigured(feature: Feature): boolean {
       return feature.faceRefs.length === 0 && feature.edgeRefs.length === 0;
     case 'shell':
       return feature.bodyIds.length === 0 && feature.removeFaces.length === 0;
+    case 'thread':
+      return feature.faceRefs.length === 0;
     case 'boolean':
       return feature.bodyIds.length === 0 || feature.toolIds.length === 0;
     case 'array':
@@ -1397,6 +1410,117 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!get().apply(...addFeatureCommands(activeModel(get().project), feature))) return null;
     selectFeatureForEditing(featureId, set);
     return featureId;
+  },
+
+  // The thread starts from the picked cylindrical faces. The first face
+  // decides the profile side: a bolt crest and a nut root are different
+  // heights at the same pitch.
+  addThread: (name, input) => {
+    get().endFeatureEdit();
+    const featureId = createId('feat');
+    const feature: ThreadFeature = {
+      id: featureId,
+      name,
+      suppressed: false,
+      type: 'thread',
+      mode: input?.mode ?? 'cut',
+      hand: 'right',
+      faceRefs: input?.faceRefs ?? [],
+      profile: defaultThreadProfile(input?.external ?? true),
+      length: 0,
+      secondLength: 0,
+      through: true,
+      offset: 0,
+      inverted: false,
+    };
+    if (!get().apply(...addFeatureCommands(activeModel(get().project), feature))) return null;
+    selectFeatureForEditing(featureId, set);
+    return featureId;
+  },
+
+  setThreadMode: (featureId, mode) => {
+    const feature = activeModel(get().project).features.find(
+      (candidate): candidate is ThreadFeature =>
+        candidate.id === featureId && candidate.type === 'thread',
+    );
+    if (!feature || feature.mode === mode) return;
+    get().apply({ type: 'feature/replace', feature: { ...feature, mode } });
+  },
+
+  setThreadHand: (featureId, hand) => {
+    const feature = activeModel(get().project).features.find(
+      (candidate): candidate is ThreadFeature =>
+        candidate.id === featureId && candidate.type === 'thread',
+    );
+    if (!feature || feature.hand === hand) return;
+    get().apply({ type: 'feature/replace', feature: { ...feature, hand } });
+  },
+
+  setThreadInverted: (featureId, inverted) => {
+    const feature = activeModel(get().project).features.find(
+      (candidate): candidate is ThreadFeature =>
+        candidate.id === featureId && candidate.type === 'thread',
+    );
+    if (!feature || feature.inverted === inverted) return;
+    get().apply({ type: 'feature/replace', feature: { ...feature, inverted } });
+  },
+
+  setThreadThrough: (featureId, through) => {
+    const feature = activeModel(get().project).features.find(
+      (candidate): candidate is ThreadFeature =>
+        candidate.id === featureId && candidate.type === 'thread',
+    );
+    if (!feature || feature.through === through) return;
+    get().apply({ type: 'feature/replace', feature: { ...feature, through } });
+  },
+
+  setThreadProfile: (featureId, patch) => {
+    const feature = activeModel(get().project).features.find(
+      (candidate): candidate is ThreadFeature =>
+        candidate.id === featureId && candidate.type === 'thread',
+    );
+    if (!feature) return;
+    const editsGeometry =
+      patch.pitch !== undefined ||
+      patch.angle !== undefined ||
+      patch.height !== undefined ||
+      patch.crestFlat !== undefined ||
+      patch.rootRadius !== undefined ||
+      patch.allowance !== undefined;
+    const profile: ThreadProfile = {
+      ...feature.profile,
+      ...patch,
+      ...(editsGeometry && patch.standard === undefined
+        ? { standard: 'custom', size: undefined }
+        : {}),
+    };
+    get().apply({ type: 'feature/replace', feature: { ...feature, profile } });
+  },
+
+  toggleThreadFace: (featureId, ref, external) => {
+    const feature = activeModel(get().project).features.find(
+      (candidate): candidate is ThreadFeature =>
+        candidate.id === featureId && candidate.type === 'thread',
+    );
+    if (!feature) return;
+    const exists = feature.faceRefs.some(
+      (candidate) => candidate.bodyId === ref.bodyId && candidate.name === ref.name,
+    );
+    const first = !exists && feature.faceRefs.length === 0 && external !== undefined;
+    get().apply({
+      type: 'feature/replace',
+      feature: {
+        ...feature,
+        // A thread removes material by default; growing one is a choice the
+        // user makes, not the mode a picked side imposes.
+        ...(first ? { mode: 'cut' as const, profile: defaultThreadProfile(external) } : {}),
+        faceRefs: exists
+          ? feature.faceRefs.filter(
+              (candidate) => !(candidate.bodyId === ref.bodyId && candidate.name === ref.name),
+            )
+          : [...feature.faceRefs, ref],
+      },
+    });
   },
 
   setShellDirection: (featureId, direction) => {

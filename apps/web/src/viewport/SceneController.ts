@@ -1093,6 +1093,10 @@ export class SceneController {
         this.addBallHandle(handle);
         continue;
       }
+      if (handle.kind === 'ring') {
+        this.addRingHandle(handle);
+        continue;
+      }
       if (!this.handleScreenGeometry(handle)) continue;
       this.addArrowHandle(handle);
     }
@@ -1125,22 +1129,29 @@ export class SceneController {
     const outlineColor = this.handleOutlineColor();
     const radius = Math.max(0.001, 4.5 * (handle.thickness ?? 1) * worldPerPixel);
 
+    // A grip that marks a place rather than a distance is drawn bare: the tick it
+    // belongs to already says where the distance is measured from.
+    const guided = handle.guide !== false;
     const guideGeometry = new THREE.BufferGeometry().setFromPoints(
       onTrail ? trail.map(([x, y, z]) => new THREE.Vector3(x, y, z)) : [origin, tip],
     );
-    const guideMaterial = new THREE.LineDashedMaterial({
-      color,
-      dashSize: 5 * worldPerPixel,
-      gapSize: 4 * worldPerPixel,
-      transparent: true,
-      opacity: 0.65,
-      depthTest: false,
-      depthWrite: false,
-    });
-    const guide = new THREE.Line(guideGeometry, guideMaterial);
-    guide.computeLineDistances();
-    guide.renderOrder = RenderOrder.handleOutline;
-    guide.userData.handleId = handle.id;
+    const guideMaterial = guided
+      ? new THREE.LineDashedMaterial({
+          color,
+          dashSize: 5 * worldPerPixel,
+          gapSize: 4 * worldPerPixel,
+          transparent: true,
+          opacity: 0.65,
+          depthTest: false,
+          depthWrite: false,
+        })
+      : null;
+    const guide = guideMaterial ? new THREE.Line(guideGeometry, guideMaterial) : null;
+    if (guide) {
+      guide.computeLineDistances();
+      guide.renderOrder = RenderOrder.handleOutline;
+      guide.userData.handleId = handle.id;
+    }
 
     const ballMaterial = new THREE.MeshBasicMaterial({
       color,
@@ -1166,12 +1177,59 @@ export class SceneController {
     outlineBall.renderOrder = RenderOrder.handleOutline;
     outlineBall.userData.handleId = handle.id;
 
-    this.handleGroup.add(guide, outlineBall, ball);
+    this.handleGroup.add(...(guide ? [guide, outlineBall, ball] : [outlineBall, ball]));
     this.handleEntries.push({
       handle,
-      objects: [guide, outlineBall, ball],
-      colors: [guideMaterial, ballMaterial],
+      objects: guide ? [guide, outlineBall, ball] : [outlineBall, ball],
+      colors: guideMaterial ? [guideMaterial, ballMaterial] : [ballMaterial],
     });
+  }
+
+  /**
+   * A dashed ring around a cylinder: where a thread starts or stops, drawn on
+   * the surface the tool works on rather than across the viewport.
+   */
+  private addRingHandle(handle: SceneHandle): void {
+    const ring = handle.ring;
+    if (!ring || ring.radius <= 0) return;
+    const axis = new THREE.Vector3(...ring.axis);
+    if (axis.lengthSq() < 1e-12) return;
+    axis.normalize();
+    const centre = new THREE.Vector3(...ring.center);
+    // Any two perpendicular directions will do for a circle; the ring reads the
+    // same from every side.
+    const helper =
+      Math.abs(axis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const e1 = new THREE.Vector3().crossVectors(axis, helper).normalize();
+    const e2 = new THREE.Vector3().crossVectors(axis, e1).normalize();
+    const worldPerPixel = 1 / this.pixelsPerWorldUnit();
+    const segments = 128;
+    const points: THREE.Vector3[] = [];
+    for (let index = 0; index <= segments; index += 1) {
+      const angle = (index / segments) * Math.PI * 2;
+      points.push(
+        centre
+          .clone()
+          .addScaledVector(e1, Math.cos(angle) * ring.radius)
+          .addScaledVector(e2, Math.sin(angle) * ring.radius),
+      );
+    }
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+    const material = new THREE.LineDashedMaterial({
+      color: this.handleColor(),
+      dashSize: 4 * worldPerPixel,
+      gapSize: 3 * worldPerPixel,
+      transparent: true,
+      opacity: 0.75,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const circle = new THREE.Line(geometry, material);
+    circle.computeLineDistances();
+    circle.renderOrder = RenderOrder.handleOutline;
+    circle.userData.handleId = handle.id;
+    this.handleGroup.add(circle);
+    this.handleEntries.push({ handle, objects: [circle], colors: [material] });
   }
 
   /**

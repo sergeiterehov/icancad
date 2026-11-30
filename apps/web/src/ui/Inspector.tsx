@@ -53,6 +53,7 @@ import {
   PackageSearch,
   PawPrint,
   Pencil,
+  Radius,
   RulerDimensionLine,
   Spline,
   SquareArrowRightExit,
@@ -105,6 +106,7 @@ import {
 } from './featureIcons';
 import { PickableSection, type PickableRow } from './PickableSection';
 import { ArraySection } from './ArraySection';
+import { ThreadSection } from './ThreadSection';
 import { ImportMeshSection } from './ImportMeshSection';
 import { TransformSection } from './TransformSection';
 import { VariablesSection } from './VariablesSection';
@@ -213,6 +215,8 @@ function featureTypeLabel(t: (key: string) => string, feature: Feature): string 
       return t('features.edgeTreatment');
     case 'shell':
       return t('features.shell');
+    case 'thread':
+      return t('features.thread');
     case 'boolean':
       return t('features.boolean');
     case 'array':
@@ -951,6 +955,12 @@ export function Inspector() {
   ) => replaceExtrude(featureId, { secondDirection });
 
   const bodyNameOf = (bodyId: string) => project.metadata[bodyId]?.name;
+  // A picked face or edge is drawn in the colour of the body it belongs to, so
+  // a list of them says which solid each one came from before the name is read.
+  const bodyColorOf = (bodyId: string) => {
+    const body = project.bodies.find((candidate) => candidate.id === bodyId);
+    return body ? resolveBody(project, body).color : undefined;
+  };
   const treatmentRowError = (code: string | undefined) =>
     code ? translate(t, `errors.${code}`, code) : undefined;
   const treatmentRows: PickableRow[] = treatmentFeature
@@ -959,7 +969,7 @@ export function Inspector() {
           key: `face:${ref.name}`,
           name: t('sketch.face', { index: index + 1 }),
           meta: bodyNameOf(ref.bodyId),
-          icon: <Hexagon size={13} />,
+          icon: <Hexagon size={13} style={{ color: bodyColorOf(ref.bodyId) }} />,
           error: treatmentRowError(featureObjectErrors[treatmentFeature.id]?.[`face:${ref.name}`]),
           onRemove: () => toggleEdgeTreatmentFace(treatmentFeature.id, ref),
         })),
@@ -967,7 +977,7 @@ export function Inspector() {
           key: `edge:${ref.name}`,
           name: t('sketch.edge', { index: index + 1 }),
           meta: bodyNameOf(ref.bodyId),
-          icon: <Spline size={13} />,
+          icon: <Spline size={13} style={{ color: bodyColorOf(ref.bodyId) }} />,
           error: treatmentRowError(featureObjectErrors[treatmentFeature.id]?.[`edge:${ref.name}`]),
           onRemove: () => toggleEdgeTreatmentEdge(treatmentFeature.id, ref),
         })),
@@ -999,7 +1009,7 @@ export function Inspector() {
           key: `face:${ref.name}`,
           name: t('sketch.face', { index: index + 1 }),
           meta: bodyNameOf(ref.bodyId),
-          icon: <Hexagon size={13} />,
+          icon: <Hexagon size={13} style={{ color: bodyColorOf(ref.bodyId) }} />,
           ...(error ? { error: translate(t, `errors.${error}`, error) } : {}),
           onRemove: () => toggleShellFace(shellFeature.id, ref),
         };
@@ -1039,6 +1049,8 @@ export function Inspector() {
     name: string;
     /** A second line under the name, when the name alone is not enough. */
     meta?: string;
+    /** Solid a picked face belongs to; its icon takes that body's colour. */
+    bodyId?: string;
     error?: string;
     remove: () => void;
   }
@@ -1083,6 +1095,7 @@ export function Inspector() {
       entries.set(key, {
         key,
         kind: 'body-face',
+        bodyId: ref.bodyId,
         name: geometryName(
           owner ? objectName(project, owner.id, 'Body') : ref.bodyId,
           bodyFaceNumber(meshes[ref.bodyId], ref.name),
@@ -1131,7 +1144,15 @@ export function Inspector() {
     const error = objectErrors[entry.key] ?? entry.error;
     return {
       key: entry.key,
-      icon: entry.kind === 'sketch' ? <SketchIcon size={14} /> : <Hexagon size={14} />,
+      icon:
+        entry.kind === 'sketch' ? (
+          <SketchIcon size={14} />
+        ) : (
+          <Hexagon
+            size={14}
+            style={entry.bodyId ? { color: bodyColorOf(entry.bodyId) } : undefined}
+          />
+        ),
       name: entry.name,
       meta: entry.meta,
       ...(error ? { error: translate(t, `errors.${error}`, error) } : {}),
@@ -1234,7 +1255,7 @@ export function Inspector() {
         return (
           <div className="dimension-row">
             <ParamField
-              icon={<Circle size={13} />}
+              icon={<Radius size={13} />}
               label={`${t('inspector.radius')} · mm`}
               suffix="mm"
               {...field('radius')}
@@ -2256,6 +2277,7 @@ export function Inspector() {
 
             {feature.type === 'import-mesh' && <ImportMeshSection feature={feature} />}
             {feature.type === 'array' && <ArraySection feature={feature} />}
+            {feature.type === 'thread' && <ThreadSection feature={feature} />}
             {feature.type === 'transform' && <TransformSection feature={feature} />}
 
             {treatmentFeature && (

@@ -2730,6 +2730,17 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   gap: 6px;
 }
 
+/* Three fields do not fit three across a narrow panel: they wrap instead of
+   squeezing the unit out of the last one. */
+.dimension-row.is-wrap {
+  flex-wrap: wrap;
+}
+
+.dimension-row.is-wrap > .tooltip-anchor {
+  flex: 1 1 104px;
+  min-width: 104px;
+}
+
 .dimension-row > .tooltip-anchor {
   flex: 1 1 0;
   min-width: 0;
@@ -2830,7 +2841,9 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   border: 0;
 }
 
-.kernel-popover {
+/* A fixed panel of read-only numbers, hung off the button that opened it. */
+.kernel-popover,
+.info-popover {
   position: fixed;
   z-index: 1200;
   width: 268px;
@@ -2844,6 +2857,32 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   border-radius: 10px;
   background: var(--panel);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+}
+
+/* Narrow enough to sit in an inspector, never wider than the window it opens in,
+   and nothing a row holds can paint outside it. */
+.info-popover {
+  width: min(262px, calc(100vw - 16px));
+  overflow-x: hidden;
+}
+
+/* At the narrowest width a value drops under its label instead of running off
+   the edge of the panel. */
+.info-popover .kernel-row {
+  flex-wrap: wrap;
+}
+
+.kernel-row-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.info-popover-anchor {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
 }
 
 .kernel-popover-title {

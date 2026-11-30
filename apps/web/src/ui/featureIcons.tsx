@@ -25,12 +25,16 @@ import {
   SquaresUnite,
   Trash2,
   GraphPath,
+  Screw,
 } from 'lucide-react';
 import { ChamferIcon, FilletIcon } from './edgeIcons';
 
-/** The shell operation: a body with its inside exposed. */
-export function ShellIcon({ size = 16 }: { size?: number }) {
-  return <PackageOpen size={size} />;
+/** The thread operation: the screw symbol the tool was specified with. */
+export function ThreadIcon({ size = 16 }: { size?: number }) {
+  return <Screw size={size} />;
+}
+
+export function ShellIcon({ size = 16 }: { size?: number }) {  return <PackageOpen size={size} />;
 }
 
 /** A sketch is drawn as a drafting compass, wherever the object is shown. */
@@ -158,6 +162,8 @@ export function FeatureIcon({ feature, size = 16 }: { feature: Feature; size?: n
       return feature.kind === 'chamfer' ? <ChamferIcon size={size} /> : <FilletIcon size={size} />;
     case 'shell':
       return <ShellIcon size={size} />;
+    case 'thread':
+      return <ThreadIcon size={size} />;
     case 'array':
       return <LayoutArrowDown size={size} />;
     case 'transform':
@@ -166,3 +172,4 @@ export function FeatureIcon({ feature, size = 16 }: { feature: Feature; size?: n
       return <Layers size={size} />;
   }
 }
+

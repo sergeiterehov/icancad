@@ -118,6 +118,8 @@ interface UiState {
   pickingShellBodies: string | null;
   /** Shell waiting for the faces it should leave open. */
   pickingShellFaces: string | null;
+  /** Thread waiting for cylindrical faces to run on. */
+  pickingThreadFaces: string | null;
   /** Boolean operation waiting for its first list of bodies. */
   pickingBooleanBodies: string | null;
   /** Boolean operation waiting for its second list of bodies. */
@@ -171,6 +173,7 @@ interface UiState {
   setPickingExtrude: (featureId: string | null) => void;
   setPickingEdges: (featureId: string | null) => void;
   setPickingShellBodies: (featureId: string | null) => void;
+  setPickingThreadFaces: (featureId: string | null) => void;
   setPickingShellFaces: (featureId: string | null) => void;
   setPickingBooleanBodies: (featureId: string | null) => void;
   setPickingBooleanTools: (featureId: string | null) => void;
@@ -223,6 +226,7 @@ const PICKER_KEYS = [
   'pickingEdges',
   'pickingShellBodies',
   'pickingShellFaces',
+  'pickingThreadFaces',
   'pickingBooleanBodies',
   'pickingBooleanTools',
   'pickingSketchPlane',
@@ -421,6 +425,7 @@ export const useUiStore = create<UiState>((set) => ({
   pickingEdges: null,
   pickingShellBodies: null,
   pickingShellFaces: null,
+  pickingThreadFaces: null,
   pickingBooleanBodies: null,
   pickingBooleanTools: null,
   pickingSketchPlane: null,
@@ -462,6 +467,8 @@ export const useUiStore = create<UiState>((set) => ({
     set(onlyPicker('pickingShellBodies', pickingShellBodies)),
   setPickingShellFaces: (pickingShellFaces) =>
     set(onlyPicker('pickingShellFaces', pickingShellFaces)),
+  setPickingThreadFaces: (pickingThreadFaces) =>
+    set(onlyPicker('pickingThreadFaces', pickingThreadFaces)),
   setPickingBooleanBodies: (pickingBooleanBodies) =>
     set(onlyPicker('pickingBooleanBodies', pickingBooleanBodies)),
   setPickingBooleanTools: (pickingBooleanTools) =>

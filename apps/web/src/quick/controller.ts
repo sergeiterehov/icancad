@@ -7,6 +7,7 @@ import type {
   ParamVec3,
   Project,
   SketchFeature,
+  ThreadFeature,
   Vec3,
 } from '@icancad/model';
 import { useDocumentStore } from '../stores/documentStore';
@@ -563,5 +564,64 @@ export class QuickEdgeTreatmentDrag {
       this.currentSize = 0;
       this.currentKind = null;
     }
+  }
+}
+
+/**
+ * Dragging the length or the start offset of a thread. The operation already
+ * exists when its handles are offered, so the gesture only edits two numbers and
+ * never changes the picked faces.
+ */
+export class QuickThreadDrag {
+  private before: Project | null = null;
+  private changed = false;
+  private current = 0;
+  readonly op = null;
+  readonly kind = null;
+
+  constructor(
+    private readonly featureId: string,
+    private readonly axis: 'length' | 'second' | 'offset',
+  ) {}
+
+  get value(): number {
+    return this.current;
+  }
+
+  start(): void {
+    this.before = useDocumentStore.getState().project;
+    this.changed = false;
+    useLiveEditStore.getState().begin('feature', this.featureId);
+  }
+
+  update(value: number): void {
+    if (!this.before) return;
+    this.current = value;
+    const feature = activeModel(liveProject()).features.find(
+      (candidate): candidate is ThreadFeature =>
+        candidate.id === this.featureId && candidate.type === 'thread',
+    );
+    if (!feature) return;
+    const next =
+      this.axis === 'length'
+        ? { ...feature, through: false, length: Math.max(0.1, snapLength(value)) }
+        : this.axis === 'second'
+          ? { ...feature, secondLength: Math.max(0, snapLength(value)) }
+          : { ...feature, offset: snapLength(value) };
+    useLiveEditStore.getState().preview({ type: 'feature/replace', feature: next });
+    this.changed = true;
+  }
+
+  end(): void {
+    if (!this.before) return;
+    useLiveEditStore.getState().finish(this.changed);
+    this.before = null;
+    if (this.changed) useDocumentStore.getState().select({ kind: 'feature', id: this.featureId });
+  }
+
+  cancel(): void {
+    if (!this.before) return;
+    useLiveEditStore.getState().finish(false);
+    this.before = null;
   }
 }

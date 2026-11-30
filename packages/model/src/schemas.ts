@@ -2,9 +2,11 @@ import { z } from 'zod';
 import { pruneEmptyGroups } from './groups';
 import { DEFAULT_MESH_UNIT, MESH_UNITS, type Project } from './types';
 
-export const PROJECT_SCHEMA_VERSION = 9;
+export const PROJECT_SCHEMA_VERSION = 10;
 /** Names in version 8 could move with geometry; such refs keep a pose fallback. */
 const LEGACY_SCHEMA_VERSION = 8;
+/** Version 9 is readable as it is; only the version number moves to 10. */
+const PREVIOUS_SCHEMA_VERSION = 9;
 
 const vec3 = z.tuple([z.number(), z.number(), z.number()]);
 
@@ -312,6 +314,32 @@ const bodyFaceRef = z.object({
   legacyPose: z.boolean().optional(),
 });
 
+const threadProfile = z.object({
+  standard: z.enum(['iso-metric', 'unified', 'whitworth', 'trapezoidal', 'custom']),
+  size: z.string().min(1).optional(),
+  pitch: param(z.number().positive()),
+  angle: param(z.number().positive().max(120)),
+  height: param(z.number().positive()),
+  crestFlat: param(z.number().nonnegative()),
+  rootRadius: param(z.number().nonnegative()),
+  allowance: param(z.number().nonnegative()),
+});
+
+const threadFeature = z.object({
+  ...featureBase,
+  type: z.literal('thread'),
+  mode: z.enum(['cut', 'add']),
+  hand: z.enum(['right', 'left']),
+  faceRefs: z.array(bodyFaceRef),
+  profile: threadProfile,
+  length: param(z.number().nonnegative()),
+  // Older projects have one direction only, which starts where it is asked to.
+  secondLength: param(z.number().nonnegative()).optional().default(0),
+  through: z.boolean(),
+  offset: param(z.number()),
+  inverted: z.boolean(),
+});
+
 const revolveAxis = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('world'), axis: z.enum(['x', 'y', 'z']) }),
   z.object({
@@ -575,6 +603,7 @@ export const featureSchema = z.union([
     edgeTreatmentFeature,
     arrayFeature,
     booleanFeature,
+    threadFeature,
     deleteBodyFeature,
     transformFeature,
   ]),
@@ -736,7 +765,11 @@ export function parseProject(input: unknown, _options: ParseProjectOptions = {})
   // Version 8 wrote names that could move with geometry. Its references are
   // read with a pose fallback so opening and editing such a project does not
   // lose a fillet or a chamfer; version 9 writes names that do not move.
-  if (version !== PROJECT_SCHEMA_VERSION && version !== LEGACY_SCHEMA_VERSION) {
+  if (
+    version !== PROJECT_SCHEMA_VERSION &&
+    version !== PREVIOUS_SCHEMA_VERSION &&
+    version !== LEGACY_SCHEMA_VERSION
+  ) {
     throw new ProjectFileError(
       'UNSUPPORTED_SCHEMA_VERSION',
       `Unsupported project schema version: ${version}`,

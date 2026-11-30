@@ -6,5 +6,6 @@ export * from './ids';
 export * from './parameters';
 export * from './project';
 export * from './schemas';
+export * from './threads';
 export * from './types';
 export * from './variables';

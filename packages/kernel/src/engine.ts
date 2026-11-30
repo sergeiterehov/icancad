@@ -9,6 +9,7 @@ import type {
   ExportStepResult,
   FaceCentreParams,
   FaceCentreResult,
+  FaceCylinder,
   FacePlane,
   HealthResult,
   ImportStepParams,
@@ -23,6 +24,9 @@ import type {
   MakePrimitiveParams,
   MakePrismParams,
   MakeRevolveParams,
+  MakeThreadParams,
+  MakeThreadResult,
+  ThreadFaceInput,
   OffsetShapeParams,
   ProfileCurve,
   ProfileEllipse,
@@ -62,12 +66,14 @@ import type {
   OcctHistory,
   OcctLabel,
   OcctPoint,
+  OcctPoint3,
   OcctPolygonOnTriangulation,
   OcctShape,
   OcctShapeList,
   OcctShapeTool,
   OcctTransformation,
 } from './occt-types';
+import { threadSleeveTolerance, threadSurfaceRadius } from '@icancad/model';
 import type { Vec3 } from '@icancad/model';
 
 export const OCCT_VERSION = '7.4.0p1';
@@ -249,6 +255,157 @@ function exactFacePlane(
   }
 }
 
+/**
+ * The cylinder a face lies on, read from the surface. A thread can only run on
+ * a full cylindrical face, so the picking code and the rebuild both need the
+ * axis, radius and axial extent without re-querying the kernel.
+ */
+function exactFaceCylinder(
+  oc: OcctBindings,
+  face: OcctShape,
+  samplePoint: readonly [number, number, number],
+  sampleNormal: readonly [number, number, number],
+): FaceCylinder | null {
+  try {
+    const surface = new oc.BRepAdaptor_Surface_2(face, true);
+    try {
+      if (surface.GetType() !== oc.GeomAbs_SurfaceType.GeomAbs_Cylinder) return null;
+      const cylinder = surface.Cylinder();
+      const axis = cylinder.Axis();
+      const location = cylinder.Location();
+      const direction = axis.Direction();
+      const origin: Vec3 = [location.X(), location.Y(), location.Z()];
+      const axisVector: Vec3 = [direction.X(), direction.Y(), direction.Z()];
+      const uStart = surface.FirstUParameter();
+      const uEnd = surface.LastUParameter();
+      const start = surface.FirstVParameter();
+      const end = surface.LastVParameter();
+      // The radial part of the sample point decides which side the material is
+      // on: an outward normal is a boss, an inward one is a hole.
+      const toSample: Vec3 = [
+        samplePoint[0] - origin[0],
+        samplePoint[1] - origin[1],
+        samplePoint[2] - origin[2],
+      ];
+      const along = toSample[0] * axisVector[0] + toSample[1] * axisVector[1] + toSample[2] * axisVector[2];
+      const radial: Vec3 = [
+        toSample[0] - axisVector[0] * along,
+        toSample[1] - axisVector[1] * along,
+        toSample[2] - axisVector[2] * along,
+      ];
+      const radialLength = Math.hypot(radial[0], radial[1], radial[2]) || 1;
+      const outward =
+        (radial[0] * sampleNormal[0] + radial[1] * sampleNormal[1] + radial[2] * sampleNormal[2]) /
+        radialLength;
+      const radius = cylinder.Radius();
+      location.delete?.();
+      axis.delete?.();
+      cylinder.delete?.();
+      return {
+        origin,
+        axis: axisVector,
+        radius,
+        start: Math.min(start, end),
+        end: Math.max(start, end),
+        uStart,
+        uEnd,
+        full: Math.abs(uEnd - uStart) >= Math.PI * 2 - 1e-3,
+        external: outward >= 0,
+      };
+    } finally {
+      surface.delete?.();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** Everything the boolean-free build of a threaded cylinder needs. */
+interface ThreadScrewSpec {
+  axisOrigin: Vec3;
+  axis: Vec3;
+  e1: Vec3;
+  e2: Vec3;
+  radius: number;
+  zStart: number;
+  zEnd: number;
+  pitch: number;
+  height: number;
+  crestFlat: number;
+  rootFlat: number;
+  /** Radial sense of the thread form: -1 cuts in, +1 grows out. */
+  direction: number;
+  angularSign: number;
+  axialSign: number;
+  /** How far the strips run past the end planes before they are trimmed. */
+  overhang: number;
+  samplesPerTurn: number;
+}
+
+/** A unit vector along `axis`, plus two perpendicular unit vectors. */
+function axisFrame(axis: Vec3): [Vec3, Vec3] {
+  const e1 = perpendicularTo(axis);
+  const e2 = normalize3(cross3(axis, e1));
+  return [e1, e2];
+}
+
+function normalize3(value: Vec3): Vec3 {
+  const length = Math.hypot(value[0], value[1], value[2]) || 1;
+  return [value[0] / length, value[1] / length, value[2] / length];
+}
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+/**
+ * One closed cross-section of a thread, in (axial, radial) coordinates, with
+ * radial counted into the material.
+ *
+ * No vertex of the tool may rest exactly on the surface it works on. A profile
+ * corner that sits on the cylinder is a tangential contact: OCCT's boolean
+ * cannot classify it and comes back saying nothing was cut (or with a body full
+ * of holes). The flanks are therefore run on past the surface by a clearance of
+ * a thousandth of the pitch, which keeps the thread angle exact because the
+ * flanks themselves are extended, not the profile widened.
+ */
+function threadProfilePoints(
+  rib: boolean,
+  pitch: number,
+  crestFlat: number,
+  rootFlat: number,
+  height: number,
+  overlap: number,
+  flankSlope: number,
+): Array<[number, number]> {
+  const top = Math.max(1e-4, pitch - crestFlat);
+  const bottom = Math.max(1e-4, rootFlat);
+  if (rib) {
+    const base = Math.max(1e-4, pitch - rootFlat);
+    const tip = Math.max(1e-4, crestFlat);
+    // A rib has to sink into the body, but its foot stays well inside one
+    // pitch so that neighbouring turns never reach into each other.
+    const sink = Math.min(overlap, pitch * 0.02);
+    const grow = 2 * sink * flankSlope;
+    return [
+      [-(base + grow) / 2, -sink],
+      [(base + grow) / 2, -sink],
+      [tip / 2, height],
+      [-tip / 2, height],
+    ];
+  }
+  const clearance = Math.max(1e-4, pitch * 1e-3);
+  const grow = 2 * clearance * flankSlope;
+  // Wound round the section: a crossed outline makes a self-intersecting sweep,
+  // and the boolean then has no inside to remove.
+  return [
+    [(top + grow) / 2, -clearance],
+    [bottom / 2, height],
+    [-bottom / 2, height],
+    [-(top + grow) / 2, -clearance],
+  ];
+}
+
 /** Distance from a point to a polyline stored as a flat xyz array. */
 function pointToPolyline(points: readonly number[], x: number, y: number, z: number): number {
   let best = Infinity;
@@ -286,6 +443,16 @@ function polylineDistance(from: readonly number[], to: readonly number[]): numbe
  * each other, so a rebuilt edge is still recognisable past this margin.
  */
 const TREATMENT_EDGE_TOLERANCE = DEFAULT_TESSELLATION_QUALITY.linearDeflection * 2.5;
+
+/**
+ * A thread is a fine form on a big cylinder: the default deflection leaves one
+ * quad across the crest land and fifteen degrees per step, so the turns read as
+ * separate rings. Thread bodies are meshed finer than the rest of the model.
+ */
+const THREAD_TESSELLATION_QUALITY: TessellationQuality = {
+  linearDeflection: 0.01,
+  angularDeflection: 0.05,
+};
 
 /**
  * The corner an edge sits in, read from the triangles of the two faces next to
@@ -390,6 +557,8 @@ export class KernelEngine {
   private loading: Promise<OcctBindings> | null = null;
   private loadMs = 0;
   private readonly shapes = new Map<string, OcctShape>();
+  /** Shapes whose own faces need a finer mesh than the model default. */
+  private readonly fineShapes = new Set<string>();
   /** Persistent names of each shape's topology (ADR 0042). */
   private readonly shapeNames = new Map<string, ShapeNames>();
   /**
@@ -474,6 +643,7 @@ export class KernelEngine {
    * preview replaces a body's shape a hundred times in a few seconds.
    */
   private storeShape(shapeId: string, shape: OcctShape, names?: ShapeNames): void {
+    this.fineShapes.delete(shapeId);
     const previous = this.shapes.get(shapeId);
     this.shapes.set(shapeId, shape);
     if (previous && previous !== shape) {
@@ -1157,6 +1327,922 @@ export class KernelEngine {
     return { shapeId, stats: this.countTopology(unified.shape) };
   }
 
+  /**
+   * Threads one or more cylindrical faces of a body (memo, ADR 0060).
+   *
+   * One lofted tool per face carries the whole thread, so the boolean sees a
+   * handful of faces instead of one tool per turn. Longer threads are still the
+   * slow case for OCCT's boolean, so a preview uses fewer sections per turn and
+   * the exact rebuild runs when the gesture ends.
+   */
+  makeThread(params: MakeThreadParams): MakeThreadResult {
+    const oc = this.requireOc();
+    const { shapeId, sourceShapeId } = params;
+    if (!shapeId) throw new KernelOpError('INVALID_PARAMS', 'shapeId is required');
+    const base = this.getShape(sourceShapeId);
+    if (params.faces.length === 0) {
+      throw new KernelOpError('THREAD_NOT_CYLINDRICAL', 'A thread needs a cylindrical face');
+    }
+    if (!Number.isFinite(params.pitch) || params.pitch <= 1e-4) {
+      throw new KernelOpError('THREAD_PROFILE_INVALID', 'Thread pitch must be positive');
+    }
+    if (!Number.isFinite(params.height) || params.height <= 1e-4) {
+      throw new KernelOpError('THREAD_PROFILE_INVALID', 'Thread height must be positive');
+    }
+    const angle = Math.min(75, Math.max(20, Number.isFinite(params.angle) ? params.angle : 60));
+    const crestFlat = Math.min(
+      params.pitch * 0.85,
+      Math.max(1e-4, Number.isFinite(params.crestFlat) ? params.crestFlat : params.pitch / 8),
+    );
+    const rootFlat = Math.max(
+      1e-4,
+      params.pitch - crestFlat - 2 * params.height * Math.tan((angle * Math.PI) / 360),
+    );
+    const allowance = Math.max(0, Number.isFinite(params.allowance) ? params.allowance : 0);
+    const height = Math.max(params.pitch * 0.15, params.height - allowance);
+    // The swept profile leans by the helix angle, so the foot of the tool has to
+    // reach well into the material or a rib would only graze the surface and
+    // come back as a solid of its own.
+    const overlap = Math.max(
+      1e-3,
+      height * 0.35,
+      Number.isFinite(params.overlap) ? params.overlap : 0.05,
+    );
+    const overrun = Math.max(0, Number.isFinite(params.overrun) ? params.overrun : 0);
+    const second = Math.max(0, Number.isFinite(params.second) ? (params.second as number) : 0);
+    const axialSign = params.inverted ? -1 : 1;
+    const angularSign = (params.hand === 'left' ? -1 : 1) * axialSign;
+
+    const nominal = Number.isFinite(params.diameter) && (params.diameter ?? 0) > 0
+      ? (params.diameter as number)
+      : null;
+
+    // A single full-length thread on the outside of a plain cylinder is built
+    // from its own surface: no helical face is intersected with the cylinder,
+    // which is what made the boolean cost about a second per turn.
+    const surgeryFace =
+      params.faces.length === 1 &&
+      params.faces[0]!.external &&
+      params.through &&
+      Math.abs(params.offset) < 1e-9 &&
+      (nominal === null || Math.abs(params.faces[0]!.radius - nominal / 2) < 1e-9) &&
+      this.isPlainCylinder(base, params.faces[0]!)
+        ? params.faces[0]!
+        : null;
+
+    /**
+     * The tools of one pair of lengths: the groove, and the rings a size needs.
+     */
+    const buildTools = (runOff: number, lead: number) => {
+      const tools: OcctShape[] = [];
+      const sleeves: OcctShape[] = [];
+      let applied = 0;
+      let spun = 0;
+
+    for (const face of params.faces) {
+      if (!Number.isFinite(face.radius) || face.radius <= 1e-4) continue;
+      const faceLength = Math.abs(face.end - face.start);
+      if (faceLength <= 1e-4) continue;
+      let start = params.inverted ? face.end - params.offset : face.start + params.offset;
+      // An added rib cannot start outside the body: the offset is a cut tool's
+      // way to open the groove before a chamfer, not a way to float material.
+      if (params.mode === 'add') start = Math.min(face.end, Math.max(face.start, start));
+      const available = params.through
+        ? params.inverted
+          ? start - face.start
+          : face.end - start
+        : Math.min(
+            params.length,
+            params.inverted ? start - face.start : face.end - start,
+          );
+      if (!Number.isFinite(available) || available <= 1e-4) continue;
+
+      // A chosen standard size decides the surface the thread runs on, not the
+      // face it was picked from: M8 on a Ø10 shaft is a Ø8 thread, so the shaft
+      // is turned down to the crest first. The tool only runs past an end of the
+      // face when the thread reaches it, so what the preview draws is what the
+      // cut leaves.
+      const surfaceRadius = threadSurfaceRadius({
+        faceRadius: face.radius,
+        external: face.external,
+        mode: params.mode,
+        height,
+        nominalDiameter: nominal,
+      });
+      if (!(surfaceRadius > 1e-4)) continue;
+      const faceLow = Math.min(face.start, face.end);
+      const faceHigh = Math.max(face.start, face.end);
+      const threadFrom = start;
+      const threadTo = start + available * axialSign;
+      const low = Math.min(threadFrom, threadTo);
+      const high = Math.max(threadFrom, threadTo);
+      // The thread starts exactly at its offset; `second` is the direction that
+      // keeps going the other way, so a groove can be walked down a chamfer, and
+      // it is the user's handle rather than a fixed run-off. The far end still
+      // gets a run-off when it reaches the end of the face, so a through thread
+      // opens out of the part instead of stopping on a skin.
+      const cutOverrun = params.mode === 'cut' ? runOff : 0;
+      // A thread that starts on a face end runs off it, or the groove stops on
+      // a skin; everywhere else the first section sits exactly at the offset,
+      // and the second direction is what walks it further out.
+      const autoLead =
+        cutOverrun > 0 && (axialSign > 0 ? low <= faceLow + 1e-9 : high >= faceHigh - 1e-9)
+          ? cutOverrun
+          : 0;
+      const leadLength = params.mode === 'cut' ? Math.max(lead, autoLead) : 0;
+      const tail =
+        cutOverrun > 0 && (axialSign > 0 ? high >= faceHigh - 1e-9 : low <= faceLow + 1e-9)
+          ? cutOverrun
+          : 0;
+      const spanLow = low - leadLength;
+      const spanHigh = high + tail;
+
+      // Turning down to the nominal (or building up to it) is a plain cylinder
+      // cut, and it goes in the same boolean as the groove: one result, one
+      // history, so the faces that do not belong to the thread keep their names.
+      // Only the direction the operation can move the surface counts: a cut
+      // takes material off, an add puts it on.
+      const adjust =
+        params.mode === 'cut'
+          ? face.radius > surfaceRadius + threadSleeveTolerance(height)
+          : face.radius < surfaceRadius - threadSleeveTolerance(height);
+      // A cut with no ring to turn first starts at the surface the material is
+      // actually at: a groove placed a hundredth outside the bore is a tool that
+      // floats in the hole, and the intersector cuts nothing with it.
+      const toolRadius =
+        params.mode === 'cut' && !adjust ? face.radius : surfaceRadius;
+      if (adjust) {
+        // The section reaches about half a pitch past each end of the span, and
+        // a turned band that stopped at the span would leave the first and last
+        // threads on the old diameter.
+        const pad = params.pitch;
+        const adjustment = this.threadSleeve(
+          face,
+          surfaceRadius,
+          Math.min(spanLow, spanHigh) - pad,
+          Math.max(spanLow, spanHigh) + pad,
+        );
+        if (adjustment) sleeves.push(adjustment);
+      }
+      if (surgeryFace && !params.ghost) {
+        applied += available;
+        spun += available / params.pitch;
+        continue;
+      }
+
+      const tool = this.threadSweepTool({
+        axisOrigin: face.axisOrigin,
+        axis: face.axis,
+        radius: toolRadius,
+        z0: start - axialSign * leadLength,
+        length: available + leadLength + tail,
+        pitch: params.pitch,
+        angle,
+        height,
+        crestFlat,
+        rootFlat,
+        overlap,
+        rib: params.mode === 'add',
+        external: face.external,
+        axialSign,
+        angularSign,
+        sectionsPerTurn: Math.max(8, params.sectionsPerTurn ?? 24),
+      });
+      if (tool) {
+        // A tool that reaches past the end of the face hands the boolean a volume
+        // it cannot classify: with a negative offset the thread starts outside
+        // the body and the whole cut silently does nothing. Trimmed to the face
+        // ends, the tool meets the body on its own planes, which it handles.
+        // The overrun past a face end is what opens the groove through a chamfer
+        // or a cut-off face, so it has to survive; only material the thread
+        // drags outside the face for another reason (a negative offset) is cut
+        // away, or the boolean has a volume it cannot classify.
+        // The material of a face lives between its two ends, plus the run-off
+        // that reaches a chamfer. A second direction that walks further takes
+        // nothing away, and the volume it hands the boolean outside the body is
+        // one the intersector refuses outright: it is cut back to the face.
+        const trimLow = faceLow - runOff;
+        const trimHigh = faceHigh + runOff;
+        const outside =
+          params.mode === 'cut' &&
+          (Math.min(spanLow, spanHigh) < trimLow - 1e-9 ||
+            Math.max(spanLow, spanHigh) > trimHigh + 1e-9);
+        const trimmed = outside
+          ? this.trimToPlanes(tool, face.axisOrigin, face.axis, trimLow, trimHigh)
+          : null;
+        tools.push(trimmed ?? tool);
+      }
+      applied += available;
+      spun += available / params.pitch;
+    }
+      return { tools, sleeves, applied, spun };
+    };
+
+    // A thread that reaches no face end has one tool whatever the run-off is,
+    // so the first build is also the last one; the others are tried only when a
+    // face end makes the run-off matter.
+    // A helical cut either classifies or it does not, and which run-off it
+    // accepts is a lottery: on one M10 nut 0, 1.5, 3 and 4.5 mm cut cleanly
+    // while 0.1, 0.75, 1.62 and 2.25 cut nothing. So a few lengths are tried,
+    // each on a fresh copy of the body.
+    const candidates: Array<{ runOff: number; second: number }> = [];
+    for (const runOff of [overrun, params.pitch, 0]) {
+      for (const secondTry of [second, Math.max(second, runOff)]) {
+        if (!Number.isFinite(runOff) || runOff < 0) continue;
+        if (!Number.isFinite(secondTry) || secondTry < 0) continue;
+        if (
+          candidates.some(
+            (value) =>
+              Math.abs(value.runOff - runOff) < 1e-9 && Math.abs(value.second - secondTry) < 1e-9,
+          )
+        ) {
+          continue;
+        }
+        candidates.push({ runOff, second: secondTry });
+      }
+    }
+    const first = buildTools(candidates[0]!.runOff, candidates[0]!.second);
+    if (!surgeryFace && first.tools.length === 0 && first.sleeves.length === 0) {
+      throw new KernelOpError('THREAD_TOO_SHORT', 'The thread would be empty');
+    }
+    const appliedLength = first.applied;
+    const turns = first.spun;
+
+    const surgery = surgeryFace
+      ? this.threadScrewSolid({
+          axisOrigin: surgeryFace.axisOrigin,
+          axis: surgeryFace.axis,
+          ...(() => {
+            const [e1, e2] = axisFrame(normalize3(surgeryFace.axis));
+            return { e1, e2 };
+          })(),
+          radius: surgeryFace.radius,
+          zStart: Math.min(surgeryFace.start, surgeryFace.end),
+          zEnd: Math.max(surgeryFace.start, surgeryFace.end),
+          pitch: params.pitch,
+          height,
+          crestFlat,
+          rootFlat,
+          direction:
+            params.mode === 'cut'
+              ? surgeryFace.external
+                ? -1
+                : 1
+              : surgeryFace.external
+                ? 1
+                : -1,
+          angularSign,
+          axialSign,
+          overhang: Math.max(params.pitch, 1e-3),
+          samplesPerTurn: Math.max(12, params.sectionsPerTurn ?? 24),
+        })
+      : null;
+
+    let toolShapeId: string | undefined;
+    if (params.ghost && first.tools.length > 0) {
+      toolShapeId = `${shapeId}:tool`;
+      this.storeShape(toolShapeId, this.compound(first.tools));
+    }
+
+    // One attempt: bring the body to the size, then cut the groove with the
+    // given tools. A helical cut that the intersector cannot classify comes back
+    // as the body it started from, sometimes with holes in it, and it never
+    // reports a failure - so the result is checked, and the whole attempt is
+    // tried again with another run-off.
+    const attempt = (tools: OcctShape[], sleeves: OcctShape[]) => {
+      // A boolean splits its argument in place, so every attempt works on its
+      // own copy: without that a refused attempt leaves the next one a body that
+      // is already cut into pieces.
+      let current = this.copyShape(base) ?? base;
+      let mapped: number[] | null = null;
+
+      if (sleeves.length > 0) {
+        const args = new oc.TopTools_ListOfShape_1();
+        args.Append_1(current);
+        const sleevesList = new oc.TopTools_ListOfShape_1();
+        for (const sleeve of sleeves) sleevesList.Append_1(sleeve);
+        const maker =
+          params.mode === 'cut' ? new oc.BRepAlgoAPI_Cut_1() : new oc.BRepAlgoAPI_Fuse_1();
+        maker.SetArguments(args);
+        maker.SetTools(sleevesList);
+        maker.Build();
+        const shaped = maker.IsDone() ? maker.Shape() : null;
+        for (const sleeve of sleeves) sleeve.delete?.();
+        if (!shaped || shaped.IsNull() || this.countTopology(shaped).faces === 0) {
+          throw new KernelOpError('THREAD_FAILED', 'The body could not be brought to the size');
+        }
+        mapped = this.facesFromBase(shaped, current);
+        current = shaped;
+      }
+
+      const argumentsList = new oc.TopTools_ListOfShape_1();
+      argumentsList.Append_1(current);
+      // The turns are separate solids with coincident caps; cutting with them as
+      // a compound leaves a wall where each pair meets, so they are joined first
+      // and the groove is cut with one tool.
+      const joined = tools.length === 1 ? tools[0]! : this.fuseTools(tools);
+      const toolsList = new oc.TopTools_ListOfShape_1();
+      toolsList.Append_1(joined);
+      const maker =
+        params.mode === 'cut' ? new oc.BRepAlgoAPI_Cut_1() : new oc.BRepAlgoAPI_Fuse_1();
+      maker.SetArguments(argumentsList);
+      maker.SetTools(toolsList);
+      maker.Build();
+      if (!maker.IsDone()) {
+        for (const tool of tools) tool.delete?.();
+        throw new KernelOpError('THREAD_FAILED', 'The thread boolean did not finish');
+      }
+      const shaped = maker.Shape();
+      if (shaped.IsNull() || this.countTopology(shaped).faces === 0) {
+        throw new KernelOpError('THREAD_FAILED', 'The thread boolean produced an empty shape');
+      }
+      // A helical cut that the intersector could not classify comes back as the
+      // body it started from, sometimes with holes, and never reports a failure.
+      // Two checks catch that: the shell has to close, and the body has to have
+      // exchanged the volume of the tool it was cut with.
+      const closed = (() => {
+        try {
+          return new oc.BRepCheck_Analyzer(shaped, false).IsValid_2();
+        } catch {
+          return false;
+        }
+      })();
+      const toolVolume = Math.abs(this.shapeVolume(joined));
+      const exchanged = Math.abs(this.shapeVolume(shaped) - this.shapeVolume(current));
+      if (!closed || !(exchanged > toolVolume * 0.3 && exchanged < toolVolume * 1.1)) {
+        throw new KernelOpError(
+          'THREAD_FAILED',
+          'The thread boolean left the body it started from',
+        );
+      }
+      const hop = this.facesFromBase(shaped, current);
+      mapped = mapped ? hop.map((index) => (index >= 0 ? (mapped![index] ?? -1) : -1)) : hop;
+      for (const tool of tools) tool.delete?.();
+      return { result: shaped, faces: mapped ?? [] };
+    };
+
+    let result: OcctShape | null = null;
+    let facesFromBase: number[] = [];
+    let failure: unknown = null;
+    if (surgery) {
+      result = surgery;
+      for (const tool of first.tools) tool.delete?.();
+    } else {
+      for (let index = 0; index < candidates.length; index += 1) {
+        const built =
+          index === 0
+            ? first
+            : buildTools(candidates[index]!.runOff, candidates[index]!.second);
+        if (built.tools.length === 0 && built.sleeves.length === 0) continue;
+        try {
+          const outcome = attempt(built.tools, built.sleeves);
+          result = outcome.result;
+          facesFromBase = outcome.faces;
+          break;
+        } catch (error) {
+          failure = error;
+        }
+      }
+      if (!result) {
+        throw failure instanceof KernelOpError
+          ? failure
+          : new KernelOpError('THREAD_FAILED', 'The thread boolean could not build the groove');
+      }
+    }
+    const stats = this.countTopology(result);
+    const scope = params.name ?? 'thread';
+    const baseNames = this.namesOf(sourceShapeId);
+    // Faces the thread did not touch keep their names, so a later fillet or
+    // sketch still finds the rim it knows. Only the new thread faces are named
+    // by this operation.
+    const names: ShapeNames | undefined = baseNames
+      ? (() => {
+          const faces: string[] = [];
+          const aliases: string[][] = [];
+          const owners: string[] = [];
+          for (let index = 0; index < stats.faces; index += 1) {
+            const from = facesFromBase[index] ?? -1;
+            const inherited = from >= 0 ? baseNames.faces[from] : undefined;
+            if (inherited) {
+              faces.push(inherited);
+              aliases.push(baseNames.aliases[from] ?? [inherited]);
+              owners.push(baseNames.owners[from] ?? scope);
+            } else {
+              const created = `${scope}/thread/${index}`;
+              faces.push(created);
+              aliases.push([created]);
+              owners.push(scope);
+            }
+          }
+          return { faces, aliases, owners };
+        })()
+      : createShapeNames(
+          Array.from({ length: stats.faces }, (_, index) => `thread/${index}`),
+          scope,
+          scope,
+        );
+    this.storeShape(shapeId, result, names);
+    this.fineShapes.add(shapeId);
+    return {
+      shapeId,
+      stats,
+      appliedLength,
+      turns,
+      ...(toolShapeId ? { toolShapeId } : {}),
+      facesFromBase,
+    };
+  }
+
+  /**
+   * The thread tool of one face: the profile swept along the helix, one turn at
+   * a time. A loft between rotated sections does not make a helix - its straight
+   * chords dive inside the cylinder, so the tool only grazes the surface and the
+   * boolean leaves a row of windows. Every turn is therefore swept on its own
+   * helix and the turns are gathered into one compound; the section each turn
+   * ends on is the section the next one starts from.
+   */
+  private threadSweepTool(spec: {
+    axisOrigin: Vec3;
+    axis: Vec3;
+    radius: number;
+    z0: number;
+    length: number;
+    pitch: number;
+    angle: number;
+    height: number;
+    crestFlat: number;
+    rootFlat: number;
+    overlap: number;
+    rib: boolean;
+    external: boolean;
+    axialSign: number;
+    angularSign: number;
+    sectionsPerTurn: number;
+  }): OcctShape | null {
+    if (spec.length <= 1e-5) return null;
+    if (spec.height >= spec.radius * 0.9) return null;
+    const axis = normalize3(spec.axis);
+    const [e1, e2] = axisFrame(axis);
+    const direction = spec.rib
+      ? spec.external
+        ? 1
+        : -1
+      : spec.external
+        ? -1
+        : 1;
+    const profile = threadProfilePoints(
+      spec.rib,
+      spec.pitch,
+      spec.crestFlat,
+      spec.rootFlat,
+      spec.height,
+      spec.overlap,
+      Math.tan((spec.angle * Math.PI) / 360),
+    );
+    const turns = spec.length / spec.pitch;
+    const wholeTurns = Math.floor(turns + 1e-9);
+    const rest = spec.length - wholeTurns * spec.pitch;
+    const samplesPerTurn = Math.max(8, spec.sectionsPerTurn);
+    const radii = profile.map(([, radial]) => radial);
+    const spineRadius =
+      spec.radius + (direction * (Math.max(...radii) + Math.min(...radii))) / 2;
+    // One arc per turn: the whole spine is fitted arc by arc and swept in a
+    // single pipe, so the tool has a cap only at each end of the thread and no
+    // cap inside the groove it cuts.
+    const arc = (from: number, to: number) => ({
+      zFrom: spec.z0 + spec.axialSign * from,
+      zTo: spec.z0 + spec.axialSign * to,
+      thetaFrom: spec.angularSign * 2 * Math.PI * (from / spec.pitch),
+      thetaTo: spec.angularSign * 2 * Math.PI * (to / spec.pitch),
+      samples: Math.max(4, Math.round((samplesPerTurn * (to - from)) / spec.pitch)),
+    });
+    const segments = [];
+    for (let turn = 0; turn < wholeTurns; turn += 1) {
+      segments.push(arc(turn * spec.pitch, (turn + 1) * spec.pitch));
+    }
+    if (rest > 1e-6) segments.push(arc(wholeTurns * spec.pitch, spec.length));
+
+    const sweep = (parts: Array<ReturnType<typeof arc>>): OcctShape | null =>
+      this.sweepThreadTurn({
+        origin: spec.axisOrigin,
+        axis,
+        e1,
+        e2,
+        spineRadius,
+        radius: spec.radius,
+        direction,
+        profile,
+        segments: parts,
+      });
+
+    // One fit over the whole helix is the best tool - a single sweep has no cap
+    // inside the material - but a long helix is poorly conditioned for a single
+    // spline, so the arcs of the turns are tried next and single turns last.
+    const oneArc = sweep([arc(0, spec.length)]);
+    if (oneArc) return oneArc;
+    if (segments.length > 1) {
+      const whole = sweep(segments);
+      if (whole) return whole;
+    }
+
+    // A pipe over the whole thread is the tool; when the sweep refuses the
+    // shape, the turns are swept one by one and cut as a compound.
+    const tools: OcctShape[] = [];
+    for (const segment of segments) {
+      const tool = sweep([segment]);
+      if (!tool) return null;
+      tools.push(tool);
+    }
+    if (tools.length === 0) return null;
+    return tools.length === 1 ? tools[0]! : this.compound(tools);
+  }
+
+  /** A point of the screw surface: sweep `s`, profile offset `a`, depth `d`. */
+  private screwPoint(spec: ThreadScrewSpec, s: number, a: number, d: number): Vec3 {
+    const theta = spec.angularSign * s;
+    const axial = spec.zStart + spec.axialSign * ((spec.pitch * s) / (Math.PI * 2)) + a;
+    const radius = spec.radius + spec.direction * d;
+    const cos = Math.cos(theta) * radius;
+    const sin = Math.sin(theta) * radius;
+    const [e1x, e1y, e1z] = spec.e1;
+    const [e2x, e2y, e2z] = spec.e2;
+    return [
+      spec.axisOrigin[0] + spec.axis[0] * axial + cos * e1x + sin * e2x,
+      spec.axisOrigin[1] + spec.axis[1] * axial + cos * e1y + sin * e2y,
+      spec.axisOrigin[2] + spec.axis[2] * axial + cos * e1z + sin * e2z,
+    ];
+  }
+
+  /**
+   * The threaded cylinder built directly from its surface instead of cutting it
+   * out of a plain one. The lateral surface is the four strips the thread form
+   * is made of - two flanks, the root, the crest land - as ruled surfaces
+   * between helices; each helix is one fit, shared by every strip that touches
+   * it. The strips run past both ends and are trimmed by the end planes, and
+   * the openings left by the trim are closed with faces of their own wires, so
+   * no helical face is ever intersected with the cylinder.
+   */
+  private threadScrewSolid(spec: ThreadScrewSpec): OcctShape | null {
+    const oc = this.requireOc();
+    if (spec.height >= spec.radius * 0.9) return null;
+    const top = spec.pitch - spec.crestFlat;
+    const loop: Array<[number, number]> = [
+      [-top / 2, 0],
+      [-spec.rootFlat / 2, spec.height],
+      [spec.rootFlat / 2, spec.height],
+      [top / 2, 0],
+      [spec.pitch - top / 2, 0],
+    ];
+    // One helix per radius: every profile point at the same depth travels the
+    // same curve, only shifted along the axis by its own offset.
+    const helices = new Map<number, OcctShape>();
+    const helixFor = (index: number, turn: number): OcctShape | null => {
+      const [a, d] = loop[index] ?? [0, 0];
+      const first = loop.find(([, depth]) => Math.abs(depth - d) < 1e-9)?.[0] ?? a;
+      const key = Math.round(d * 1e6);
+      let base = helices.get(key);
+      if (!base) {
+        const samples = Math.max(8, Math.ceil(spec.samplesPerTurn) + 1);
+        const poles = new oc.TColgp_Array1OfPnt_2(1, samples);
+        for (let step = 0; step < samples; step += 1) {
+          const s = (Math.PI * 2 * step) / (samples - 1);
+          const [x, y, z] = this.screwPoint(spec, s, first, d);
+          poles.SetValue(step + 1, new oc.gp_Pnt_3(x, y, z));
+        }
+        const fit = new oc.GeomAPI_PointsToBSpline_2(
+          poles,
+          3,
+          8,
+          oc.GeomAbs_Shape.GeomAbs_C2,
+          1e-7,
+        );
+        if (!fit.IsDone()) return null;
+        const edge = new oc.BRepBuilderAPI_MakeEdge_24(
+          new oc.Handle_Geom_Curve_2(fit.Curve().get()),
+        );
+        if (!edge.IsDone()) return null;
+        const wire = new oc.BRepBuilderAPI_MakeWire_2(edge.Edge());
+        if (!wire.IsDone()) return null;
+        base = wire.Wire();
+        helices.set(key, base);
+      }
+      const shift = spec.axialSign * spec.pitch * turn + (a - first) * spec.axialSign;
+      const move = new oc.gp_Trsf_1();
+      move.SetTranslation_1(
+        new oc.gp_Vec_4(spec.axis[0] * shift, spec.axis[1] * shift, spec.axis[2] * shift),
+      );
+      const copy = new oc.BRepBuilderAPI_Transform_2(base, move, true);
+      const shape = copy.Shape();
+      return shape.IsNull() ? null : shape;
+    };
+
+    const turns = Math.ceil((spec.zEnd - spec.zStart) / spec.pitch) + 2;
+    const pieces: OcctShape[] = [];
+    for (let turn = -1; turn < turns; turn += 1) {
+      const loft = new oc.BRepOffsetAPI_ThruSections(false, true, 1e-6);
+      loft.CheckCompatibility(false);
+      for (let index = 0; index < loop.length; index += 1) {
+        const wire = helixFor(index, turn);
+        if (!wire) return null;
+        loft.AddWire(oc.TopoDS.Wire_1(wire));
+      }
+      loft.Build();
+      if (!loft.IsDone()) return null;
+      const piece = loft.Shape();
+      if (piece.IsNull()) return null;
+      pieces.push(piece);
+    }
+    const lateral = this.compound(pieces);
+
+    const trimmed = this.trimToPlanes(lateral, spec.axisOrigin, spec.axis, spec.zStart, spec.zEnd);
+    if (!trimmed) return null;
+
+    const bounds = new oc.ShapeAnalysis_FreeBounds_2(trimmed, 1e-4, false, true);
+    const openings = bounds.GetClosedWires();
+    const caps: OcctShape[] = [];
+    const explorer = new oc.TopExp_Explorer_2(
+      openings,
+      oc.TopAbs_ShapeEnum.TopAbs_WIRE,
+      oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+    );
+    while (explorer.More()) {
+      const face = new oc.BRepBuilderAPI_MakeFace_15(oc.TopoDS.Wire_1(explorer.Current()), true);
+      if (face.IsDone()) caps.push(face.Face());
+      explorer.Next();
+    }
+    if (caps.length !== 2) return null;
+
+    const sewing = new oc.BRepBuilderAPI_Sewing(1e-5, true, true, true, true);
+    sewing.Add(trimmed);
+    for (const cap of caps) sewing.Add(cap);
+    sewing.Perform(new oc.Handle_Message_ProgressIndicator_1());
+    const sewed = sewing.SewedShape();
+    if (sewed.IsNull()) return null;
+    const shells = this.subShapesOf(sewed, oc.TopAbs_ShapeEnum.TopAbs_SHELL);
+    if (shells.length !== 1) return null;
+    const maker = new oc.BRepBuilderAPI_MakeSolid_3(oc.TopoDS.Shell_1(shells[0]!));
+    if (!maker.IsDone()) return null;
+    const solid = maker.Solid();
+    if (solid.IsNull()) return null;
+    const volume = this.shapeVolume(solid);
+    if (!Number.isFinite(volume) || volume <= 0) return null;
+    try {
+      if (!new oc.BRepCheck_Analyzer(solid, true).IsValid_2()) return null;
+    } catch {
+      return null;
+    }
+    return solid;
+  }
+
+  /**
+   * True when the body is exactly the cylinder the thread sits on, which is the
+   * case the surface build can replace outright.
+   */
+  private isPlainCylinder(shape: OcctShape, face: ThreadFaceInput): boolean {
+    const length = Math.abs(face.end - face.start);
+    if (length <= 1e-4) return false;
+    const expected = Math.PI * face.radius * face.radius * length;
+    const actual = this.shapeVolume(shape);
+    return Number.isFinite(actual) && Math.abs(actual - expected) <= Math.max(1e-6, expected * 1e-6);
+  }
+
+  /** Joins the per-turn tools into the one solid the groove is cut with. */
+  private fuseTools(tools: readonly OcctShape[]): OcctShape {
+    const oc = this.requireOc();
+    const argumentsList = new oc.TopTools_ListOfShape_1();
+    argumentsList.Append_1(tools[0]!);
+    const toolsList = new oc.TopTools_ListOfShape_1();
+    for (const tool of tools.slice(1)) toolsList.Append_1(tool);
+    const maker = new oc.BRepAlgoAPI_Fuse_1();
+    maker.SetArguments(argumentsList);
+    maker.SetTools(toolsList);
+    maker.Build();
+    if (!maker.IsDone()) return this.compound([...tools]);
+    // The caps of neighbouring turns sit on the same surface, so the joined
+    // solid keeps them as internal walls unless the same-domain faces are
+    // unified away.
+    maker.SimplifyResult?.(true, true, 1e-6);
+    return maker.Shape();
+  }
+
+  /**
+   * The plain cylinder a nominal size needs under the thread: a cut turns the
+   * body down to it, an add builds it up. It is a cylinder, not a helical face,
+   * so it costs the boolean almost nothing.
+   */
+  private threadSleeve(
+    face: ThreadFaceInput,
+    radius: number,
+    zLow: number,
+    zHigh: number,
+  ): OcctShape | null {
+    const oc = this.requireOc();
+    const span = zHigh - zLow;
+    if (!(span > 1e-6)) return null;
+    const axis = normalize3(face.axis);
+    const base: Vec3 = [
+      face.axisOrigin[0] + axis[0] * zLow,
+      face.axisOrigin[1] + axis[1] * zLow,
+      face.axisOrigin[2] + axis[2] * zLow,
+    ];
+    const cylinder = (cylinderRadius: number): OcctShape =>
+      new oc.BRepPrimAPI_MakeCylinder_3(
+        new oc.gp_Ax2_3(
+          new oc.gp_Pnt_3(base[0], base[1], base[2]),
+          new oc.gp_Dir_4(axis[0], axis[1], axis[2]),
+        ),
+        cylinderRadius,
+        span,
+      ).Shape();
+    try {
+      // A ring between the face and the target, cut or added: a solid cylinder
+      // would bore a shaft out or fill a hole in, and the thread would end up on
+      // the wrong side of the wall.
+      const outer = cylinder(Math.max(face.radius, radius) + Math.max(span * 0.5, 1e-3));
+      const inner = cylinder(Math.min(face.radius, radius));
+      const argumentsList = new oc.TopTools_ListOfShape_1();
+      argumentsList.Append_1(outer);
+      const toolsList = new oc.TopTools_ListOfShape_1();
+      toolsList.Append_1(inner);
+      const maker = new oc.BRepAlgoAPI_Cut_1();
+      maker.SetArguments(argumentsList);
+      maker.SetTools(toolsList);
+      maker.Build();
+      if (!maker.IsDone()) return null;
+      const ring = maker.Shape();
+      return ring.IsNull() ? null : ring;
+    } catch {
+      return null;
+    }
+  }
+
+  /** An independent copy of a shape, for an attempt that may fail half way. */
+  private copyShape(shape: OcctShape): OcctShape | null {
+    const oc = this.requireOc();
+    try {
+      const copy = new oc.BRepBuilderAPI_Copy_2(shape, true, true);
+      const copied = copy.Shape();
+      return copied.IsNull() ? null : copied;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Cuts everything outside the two end planes off a shape. */
+  private trimToPlanes(
+    shape: OcctShape,
+    origin: Vec3,
+    axis: Vec3,
+    zStart: number,
+    zEnd: number,
+  ): OcctShape | null {
+    const oc = this.requireOc();
+    const reach = Math.max(zEnd - zStart, 1) * 4;
+    const [e1, e2] = axisFrame(normalize3(axis));
+    const boxAt = (from: number): OcctShape => {
+      // The cutting box lives in the axis frame, so the planes are square to the
+      // thread however the face is oriented.
+      const corner: Vec3 = [0, 1, 2].map(
+        (index) =>
+          origin[index]! +
+          axis[index]! * from -
+          (e1[index]! + e2[index]!) * reach,
+      ) as Vec3;
+      return new oc.BRepPrimAPI_MakeBox_4(
+        new oc.gp_Ax2_2(
+          new oc.gp_Pnt_3(corner[0], corner[1], corner[2]),
+          new oc.gp_Dir_4(axis[0], axis[1], axis[2]),
+          new oc.gp_Dir_4(e1[0], e1[1], e1[2]),
+        ),
+        reach * 2,
+        reach * 2,
+        reach,
+      ).Shape();
+    };
+    const argumentsList = new oc.TopTools_ListOfShape_1();
+    argumentsList.Append_1(shape);
+    const toolsList = new oc.TopTools_ListOfShape_1();
+    toolsList.Append_1(boxAt(zStart - reach));
+    toolsList.Append_1(boxAt(zEnd));
+    const maker = new oc.BRepAlgoAPI_Cut_1();
+    maker.SetArguments(argumentsList);
+    maker.SetTools(toolsList);
+    maker.Build();
+    if (!maker.IsDone()) return null;
+    const trimmed = maker.Shape();
+    return trimmed.IsNull() ? null : trimmed;
+  }
+
+  /** One turn of a thread tool: a closed profile carried along its helix. */
+  private sweepThreadTurn(spec: {
+    origin: Vec3;
+    axis: Vec3;
+    e1: Vec3;
+    e2: Vec3;
+    spineRadius: number;
+    radius: number;
+    direction: number;
+    profile: ReadonlyArray<[number, number]>;
+    /** Consecutive arcs of one helix, swept as a single pipe. */
+    segments: ReadonlyArray<{
+      zFrom: number;
+      zTo: number;
+      thetaFrom: number;
+      thetaTo: number;
+      samples: number;
+    }>;
+  }): OcctShape | null {
+    const oc = this.requireOc();
+    const point = (axial: number, radius: number, theta: number): Vec3 => {
+      const [e1x, e1y, e1z] = spec.e1;
+      const [e2x, e2y, e2z] = spec.e2;
+      const cos = Math.cos(theta) * radius;
+      const sin = Math.sin(theta) * radius;
+      return [
+        spec.origin[0] + spec.axis[0] * axial + cos * e1x + sin * e2x,
+        spec.origin[1] + spec.axis[1] * axial + cos * e1y + sin * e2y,
+        spec.origin[2] + spec.axis[2] * axial + cos * e1z + sin * e2z,
+      ];
+    };
+    const at = (axial: number, radius: number, theta: number): OcctPoint3 => {
+      const [x, y, z] = point(axial, radius, theta);
+      return new oc.gp_Pnt_3(x, y, z);
+    };
+    // Each arc of the helix is fitted on its own and the arcs are joined into
+    // one wire: a single fit over a thread of many turns drifts, and a wire of
+    // short fits still sweeps as one pipe, so the tool has no cap inside the
+    // material.
+    const arcEdge = (segment: (typeof spec.segments)[number]) => {
+      const steps = Math.max(2, segment.samples);
+      const poles = new oc.TColgp_Array1OfPnt_2(1, steps + 1);
+      for (let index = 0; index <= steps; index += 1) {
+        const t = index / steps;
+        poles.SetValue(
+          index + 1,
+          at(
+            segment.zFrom + (segment.zTo - segment.zFrom) * t,
+            spec.spineRadius,
+            segment.thetaFrom + (segment.thetaTo - segment.thetaFrom) * t,
+          ),
+        );
+      }
+      const fit = new oc.GeomAPI_PointsToBSpline_2(
+        poles,
+        3,
+        8,
+        oc.GeomAbs_Shape.GeomAbs_C2,
+        1e-7,
+      );
+      if (!fit.IsDone()) return null;
+      const edge = new oc.BRepBuilderAPI_MakeEdge_24(
+        new oc.Handle_Geom_Curve_2(fit.Curve().get()),
+      );
+      return edge.IsDone() ? edge.Edge() : null;
+    };
+    const first = spec.segments[0];
+    if (!first) return null;
+    const firstEdge = arcEdge(first);
+    if (!firstEdge) return null;
+    const spine = new oc.BRepBuilderAPI_MakeWire_2(firstEdge);
+    for (const segment of spec.segments.slice(1)) {
+      const edge = arcEdge(segment);
+      if (!edge) return null;
+      spine.Add_1(edge);
+    }
+    if (!spine.IsDone()) return null;
+    const outline = new oc.BRepBuilderAPI_MakePolygon_1();
+    for (const [along, radial] of spec.profile) {
+      outline.Add_1(
+        at(first.zFrom + along, spec.radius + radial * spec.direction, first.thetaFrom),
+      );
+    }
+    outline.Close();
+    const pipe = new oc.BRepOffsetAPI_MakePipeShell(spine.Wire());
+    // Frenet keeps the profile square to the path, so the thread form stays
+    // square to the thread rather than twisting with it.
+    pipe.SetMode_1(true);
+    pipe.Add_1(outline.Wire(), false, false);
+    pipe.Build();
+    if (!pipe.IsDone()) return null;
+    pipe.MakeSolid();
+    let tool = pipe.Shape();
+    if (tool.IsNull()) return null;
+    let volume = this.shapeVolume(tool);
+    if (!Number.isFinite(volume) || Math.abs(volume) < 1e-6) return null;
+    if (volume < 0) tool = tool.Reversed();
+    if (this.countTopology(tool).solids === 0) {
+      const solid = this.ensureSolid(tool);
+      if (!solid) return null;
+      tool = solid;
+      volume = this.shapeVolume(tool);
+      if (!Number.isFinite(volume) || volume <= 0) return null;
+    }
+    // A swept helical face usually trips BRepCheck on parameter agreement while
+    // still cutting correctly, so the tool is not judged on its own: the body it
+    // leaves behind is what has to be valid, and `makeThread` checks that.
+    return tool;
+  }
+
   booleanShape(params: BooleanParams): MakeBoxResult {
     const { shapeId, baseShapeId, toolShapeId, op } = params;
     if (!shapeId) throw new KernelOpError('INVALID_PARAMS', 'shapeId is required');
@@ -1431,10 +2517,11 @@ export class KernelEngine {
 
   tessellate(
     shapeId: string,
-    quality: TessellationQuality = DEFAULT_TESSELLATION_QUALITY,
+    requested: TessellationQuality = DEFAULT_TESSELLATION_QUALITY,
   ): TessellationResult {
     const oc = this.requireOc();
     const shape = this.getShape(shapeId);
+    const quality = this.fineShapes.has(shapeId) ? THREAD_TESSELLATION_QUALITY : requested;
 
     const mesher = new oc.BRepMesh_IncrementalMesh_2(
       shape,
@@ -1446,6 +2533,7 @@ export class KernelEngine {
 
     const buffers: TessellationBuffers = { positions: [], normals: [], indices: [], faceIds: [] };
     const facePlanes: (FacePlane | null)[] = [];
+    const faceCylinders: (FaceCylinder | null)[] = [];
     const min: [number, number, number] = [Infinity, Infinity, Infinity];
     const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
     let triangleCount = 0;
@@ -1482,6 +2570,7 @@ export class KernelEngine {
       // A flat face hands over the surface it lies in, not the float32 copy of it
       // its triangles carry: see `exactFacePlane`.
       let plane: FacePlane | null = null;
+      let cylinder: FaceCylinder | null = null;
 
       if (triangulationHandle && triangulation) {
         const nbNodes = triangulation.NbNodes();
@@ -1565,6 +2654,20 @@ export class KernelEngine {
           buffers.positions[base * 3 + 1]!,
           buffers.positions[base * 3 + 2]!,
         ]);
+        cylinder = exactFaceCylinder(
+          oc,
+          face,
+          [
+            buffers.positions[base * 3]!,
+            buffers.positions[base * 3 + 1]!,
+            buffers.positions[base * 3 + 2]!,
+          ],
+          [
+            buffers.normals[base * 3] ?? 0,
+            buffers.normals[base * 3 + 1] ?? 0,
+            buffers.normals[base * 3 + 2] ?? 0,
+          ],
+        );
 
         const edgeExplorer = new oc.TopExp_Explorer_2(
           face,
@@ -1616,6 +2719,7 @@ export class KernelEngine {
       }
 
       facePlanes.push(plane);
+      faceCylinders.push(cylinder);
       faceIndex += 1;
       triangulationHandle?.delete?.();
       location.delete?.();
@@ -1656,6 +2760,7 @@ export class KernelEngine {
       // the user can pick or fillet.
       edges: keptEdges,
       facePlanes,
+      faceCylinders,
       ...(names
         ? {
             faceNames: names.faces,

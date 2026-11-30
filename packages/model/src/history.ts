@@ -126,6 +126,8 @@ function referencedBodyIds(feature: Feature): string[] {
       return feature.bodyIds;
     case 'edge-treatment':
       return [...feature.faceRefs, ...feature.edgeRefs].map((ref) => ref.bodyId);
+    case 'thread':
+      return feature.faceRefs.map((ref) => ref.bodyId);
     case 'array':
       return feature.target === 'bodies' ? feature.bodyIds : [];
     case 'rib':

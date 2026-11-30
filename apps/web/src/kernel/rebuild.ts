@@ -1,13 +1,23 @@
 import type {
   EdgeTreatmentResult,
   MakeBoxResult,
+  MakeThreadResult,
   ShapeStats,
   ShellResult,
   SplitSolid,
   SplitSolidsResult,
   TessellationResult,
 } from '@icancad/kernel';
-import type { Vec3 } from '@icancad/model';
+import { threadNominalDiameter } from '@icancad/model';
+import type { Vec3, ThreadFeature } from '@icancad/model';
+import {
+  axialExtent,
+  clipMeshToSlab,
+  mergeThreadMeshes,
+  threadSleeveMesh,
+  threadToolMesh,
+} from './threadMesh';
+import { planThreadSpan } from '../quick/thread';
 import { sketchProfiles, type ProfileRegion } from '@icancad/sketch';
 import {
   HISTORY_START,
@@ -62,7 +72,7 @@ import { importStepToKernel, loadImportedStep } from './import';
 import { importedMeshScale, scaledMeshStats } from './importUnits';
 import { faceRegion, pointInMesh } from '../quick/geometry';
 import { resolveShellFaceRef } from '../quick/shell';
-import { resolveEdgeRef } from './topologyLookup';
+import { resolveEdgeRef, faceIdByName } from './topologyLookup';
 import { edgeTreatmentLimit } from './edgeTreatment';
 import { resolveFaceRef } from './topologyLookup';
 import {
@@ -770,6 +780,9 @@ async function runRebuild(
       const needsGhost =
         (previewFeature.type === 'array' && !previewFeature.suppressed) ||
         (previewFeature.type === 'boolean' && !previewFeature.suppressed) ||
+        // A thread preview is a mesh built in the renderer, so entering the
+        // operation has to rebuild it: the cached snapshot has no delta in it.
+        (previewFeature.type === 'thread' && !previewFeature.suppressed) ||
         (previewFeature.type === 'extrude' &&
           (previewFeature.op === 'subtract' || previewFeature.op === 'add'));
       const cachedPreview = needsGhost ? null : rebuildCache.find(features, previewIndex);
@@ -801,8 +814,11 @@ async function runRebuild(
           // not build them, and an add's preview only draws the material it
           // brings: both states are the one in front of the operation, so they
           // must not be stored as the state after it.
+          // A thread preview is only a mesh over the body, so the state after
+          // the operation still has to be built when it is committed.
           const previewOnly =
             previewFeature.type === 'array' ||
+            previewFeature.type === 'thread' ||
             (previewFeature.type === 'extrude' && previewFeature.op === 'add');
           if (!next.blockedFeatureId && !previewOnly) {
             produced.push({
@@ -931,6 +947,7 @@ function buildPreview(
     feature.type === 'transform' ||
     feature.type === 'array' ||
     feature.type === 'boolean' ||
+    feature.type === 'thread' ||
     (feature.type === 'extrude' &&
       (feature.op === 'subtract' || feature.op === 'add' || feature.op === 'intersect'));
   // A transform moves the bodies it owns: the moved shape is the real result,
@@ -1004,7 +1021,8 @@ function buildPreview(
   if (ghost.mesh) {
     const isAdd =
       (feature.type === 'extrude' && feature.op === 'add') ||
-      (feature.type === 'boolean' && feature.op === 'union');
+      (feature.type === 'boolean' && feature.op === 'union') ||
+      (feature.type === 'thread' && feature.mode === 'add');
     ghosts.push({
       id: `ghost:${feature.id}`,
       mesh: ghost.mesh,
@@ -1285,6 +1303,19 @@ async function evaluateFeature(
     state.createdBodies.set(feature.id, []);
     try {
       await applyShell(feature, state, context);
+    } catch (error) {
+      state.featureErrors[feature.id] = kernelErrorCode(error);
+      state.blockedFeatureId = feature.id;
+      return;
+    }
+    if (state.featureErrors[feature.id]) state.blockedFeatureId = feature.id;
+    return;
+  }
+
+  if (feature.type === 'thread') {
+    state.createdBodies.set(feature.id, []);
+    try {
+      await applyThread(feature, state, context);
     } catch (error) {
       state.featureErrors[feature.id] = kernelErrorCode(error);
       state.blockedFeatureId = feature.id;
@@ -3396,6 +3427,287 @@ async function applyTransform(
   if (moved === 0) state.featureErrors[feature.id] = 'NO_TARGET_BODY';
   else if (bodyErrors.length > 0) state.featureErrors[feature.id] = bodyErrors[0]!;
   else if (objectErrors.length > 0) state.featureErrors[feature.id] = objectErrors[0]!;
+}
+
+/**
+ * Threads picked cylindrical faces. The operation changes the body in place,
+ * like an edge treatment: every face it touches stays the same object, and the
+ * delta tool is drawn as the red/green ghost while the operation is edited.
+ */
+async function applyThread(
+  feature: Resolved<ThreadFeature>,
+  state: RebuildState,
+  context: EvalContext,
+): Promise<void> {
+  const { client, epoch, ghost } = context;
+  const {
+    bodyShapes,
+    bodySource,
+    faceOwners,
+    meshes,
+    bodyStats,
+    featureErrors,
+    featureBodyErrors,
+    featureObjectErrors,
+    featureLimits,
+    featureChanges,
+  } = state;
+
+  if (feature.faceRefs.length === 0) return;
+
+  const byBody = new Map<string, typeof feature.faceRefs>();
+  for (const ref of feature.faceRefs) {
+    const refs = byBody.get(ref.bodyId) ?? [];
+    refs.push(ref);
+    byBody.set(ref.bodyId, refs);
+  }
+
+  // A preview is a mesh drawn over the body: the kernel only builds the thread
+  // when the operation is committed, so editing never waits for it.
+  let appliedAny = false;
+  for (const [bodyId, refs] of byBody) {
+    const sourceShapeId = bodyShapes.get(bodyId);
+    const mesh = meshes[bodyId];
+    if (!sourceShapeId || !mesh) {
+      featureBodyErrors[feature.id] = {
+        ...(featureBodyErrors[feature.id] ?? {}),
+        [bodyId]: meshes[bodyId] ? 'BODY_NOT_SOLID' : 'UNKNOWN_BODY',
+      };
+      continue;
+    }
+    const faces: Array<{
+      faceId: number;
+      radius: number;
+      axisOrigin: Vec3;
+      axis: Vec3;
+      start: number;
+      end: number;
+      external: boolean;
+    }> = [];
+    for (const ref of refs) {
+      const faceId = faceIdByName(mesh, ref.name);
+      const cylinder = faceId === null ? null : mesh.faceCylinders?.[faceId];
+      if (faceId === null || !cylinder || !cylinder.full) {
+        featureObjectErrors[feature.id] = {
+          ...(featureObjectErrors[feature.id] ?? {}),
+          [ref.name]: 'THREAD_NOT_CYLINDRICAL',
+        };
+        continue;
+      }
+      faces.push({
+        faceId,
+        radius: cylinder.radius,
+        axisOrigin: cylinder.origin,
+        axis: cylinder.axis,
+        start: cylinder.start,
+        end: cylinder.end,
+        external: cylinder.external,
+      });
+    }
+    if (faces.length === 0) continue;
+
+    if (ghost) {
+      const previewMeshes: TessellationResult[] = [];
+      const nominalDiameter = threadNominalDiameter(feature.profile);
+      const overlap = Math.max(0.05, feature.profile.height * 0.15);
+      const crestFlat = Math.min(
+        feature.profile.pitch * 0.85,
+        Math.max(1e-4, feature.profile.crestFlat),
+      );
+      const rootFlat = Math.max(
+        1e-4,
+        feature.profile.pitch -
+          crestFlat -
+          2 * feature.profile.height * Math.tan((feature.profile.angle * Math.PI) / 360),
+      );
+      const height = Math.max(
+        feature.profile.pitch * 0.15,
+        feature.profile.height - Math.max(0, feature.profile.allowance),
+      );
+      // An empty length is "the whole face": that is the default, so there is no
+      // switch for it in the inspector.
+      const plannedLength = typeof feature.length === 'number' ? feature.length : 0;
+      const through = feature.through || plannedLength <= 0;
+      // A thread runs off the part, not into a wall: the tool goes past the face
+      // end far enough to open the groove through a chamfer, which is where a
+      // real one ends.
+      const overrun = Math.max(0.05, feature.profile.pitch, height * 2);
+      const axialSign = feature.inverted ? -1 : 1;
+      // The tool runs off the ends of the face so the cut opens out of the
+      // material, but nothing is taken away past the body: a ghost drawn there
+      // hangs in the air and the preview stops matching the cut. The body's own
+      // extent along the axis is the plane the groove really ends on.
+      const bodyExtent = axialExtent(mesh, faces[0]!.axisOrigin, faces[0]!.axis);
+      let applied = 0;
+      for (const face of faces) {
+        // The same span and the same surface the kernel will use, so the delta
+        // starts and stops where the cut does and no groove floats above a
+        // shaft that is about to be turned down.
+        const plan = planThreadSpan({
+          face,
+          mode: feature.mode,
+          height,
+          offset: feature.offset,
+          length: plannedLength,
+          second: feature.secondLength,
+          through,
+          inverted: feature.inverted,
+          overrun,
+          pitch: feature.profile.pitch,
+          nominalDiameter,
+        });
+        if (!plan) continue;
+        const mesh = threadToolMesh({
+          axisOrigin: face.axisOrigin,
+          axis: face.axis,
+          radius: plan.surfaceRadius,
+          zFrom: plan.zFrom,
+          length: Math.max(1e-4, plan.sweepLength - plan.lead * 2),
+          overhang: plan.lead,
+          pitch: feature.profile.pitch,
+          height,
+          crestFlat,
+          rootFlat,
+          direction:
+            feature.mode === 'cut'
+              ? face.external
+                ? -1
+                : 1
+              : face.external
+                ? 1
+                : -1,
+          angularSign: (feature.hand === 'left' ? -1 : 1) * axialSign,
+          axialSign,
+          overlap,
+          stationsPerTurn: 64,
+        });
+        const faceMeshes: TessellationResult[] = mesh ? [mesh] : [];
+        if (plan.sleeve) {
+          const sleeve = threadSleeveMesh({
+            axisOrigin: face.axisOrigin,
+            axis: face.axis,
+            radiusFrom: face.radius,
+            radiusTo: plan.sleeve.radius,
+            zFrom: plan.sleeve.zLow,
+            zTo: plan.sleeve.zHigh,
+            stations: 48,
+          });
+          if (sleeve) faceMeshes.push(sleeve);
+        }
+        if (faceMeshes.length > 0) {
+          const faceMesh = mergeThreadMeshes(faceMeshes);
+          if (faceMesh) {
+            // The run-off the tool takes by itself comes off, because it takes
+            // nothing away there; a span the user asked for stays on screen even
+            // when it leaves the body, because that is worth seeing.
+            previewMeshes.push(
+              clipMeshToSlab(
+                faceMesh,
+                face.axisOrigin,
+                face.axis,
+                Math.min(bodyExtent.low, plan.requested.low),
+                Math.max(bodyExtent.high, plan.requested.high),
+              ),
+            );
+          }
+        }
+        applied += plan.sweepLength;
+      }
+      const merged = mergeThreadMeshes(previewMeshes);
+      if (merged) {
+        ghost.mesh = ghost.mesh ? (mergeThreadMeshes([ghost.mesh, merged]) ?? merged) : merged;
+        appliedAny = true;
+        featureLimits[feature.id] = {
+          requested: feature.through ? 0 : feature.length,
+          applied,
+        };
+      }
+      continue;
+    }
+
+    const resultShapeId = trackShape(`${bodyId}:${feature.id}:thread`);
+    // An empty length threads the whole remaining face.
+    const plannedLength = typeof feature.length === 'number' ? feature.length : 0;
+    let result: MakeThreadResult;
+    try {
+      result = await client.request<MakeThreadResult>({
+        type: 'make-thread',
+        params: {
+          shapeId: resultShapeId,
+          name: feature.id,
+          sourceShapeId,
+          mode: feature.mode,
+          faces,
+          pitch: feature.profile.pitch,
+          angle: feature.profile.angle,
+          height: feature.profile.height,
+          crestFlat: feature.profile.crestFlat,
+          rootRadius: feature.profile.rootRadius,
+          allowance: feature.profile.allowance,
+          hand: feature.hand,
+          length: plannedLength > 0 ? plannedLength : 0,
+          second: feature.secondLength,
+          offset: feature.offset,
+          inverted: feature.inverted,
+          through: feature.through || plannedLength <= 0,
+          overrun: Math.max(
+            0.05,
+            feature.profile.pitch,
+            (feature.profile.height - Math.max(0, feature.profile.allowance)) * 2,
+          ),
+          overlap: Math.max(0.05, feature.profile.height * 0.15),
+          sectionsPerTurn: 24,
+          ...(threadNominalDiameter(feature.profile) === null
+            ? {}
+            : { diameter: threadNominalDiameter(feature.profile)! }),
+        },
+      });
+    } catch (error) {
+      featureBodyErrors[feature.id] = {
+        ...(featureBodyErrors[feature.id] ?? {}),
+        [bodyId]: kernelErrorCode(error),
+      };
+      continue;
+    }
+    if (epoch !== rebuildEpoch) return;
+
+    const meshAfter = await client.request<TessellationResult>({
+      type: 'tessellate',
+      shapeId: resultShapeId,
+    });
+    if (epoch !== rebuildEpoch) return;
+
+    bodyShapes.set(bodyId, resultShapeId);
+    bodySource.set(bodyId, feature.id);
+    bodyStats[bodyId] = result.stats;
+    meshes[bodyId] = meshAfter;
+
+    const previousOwners = faceOwners.get(bodyId) ?? [];
+    const kept = result.facesFromBase;
+    if (kept && kept.length === result.stats.faces && kept.some((from) => from >= 0)) {
+      faceOwners.set(
+        bodyId,
+        kept.map((from) => (from >= 0 ? (previousOwners[from] ?? feature.id) : feature.id)),
+      );
+    } else {
+      ownAllFaces(faceOwners, bodyId, result.stats.faces, feature.id);
+    }
+
+    const changes = featureChanges.get(feature.id) ?? new Map();
+    changes.set(bodyId, { before: sourceShapeId, after: resultShapeId });
+    featureChanges.set(feature.id, changes);
+
+    featureLimits[feature.id] = {
+      requested: feature.through ? 0 : feature.length,
+      applied: result.appliedLength,
+    };
+    appliedAny = true;
+  }
+
+  if (!appliedAny) {
+    const firstObjectError = Object.values(featureObjectErrors[feature.id] ?? {})[0];
+    featureErrors[feature.id] = firstObjectError ?? 'NO_TARGET_BODY';
+  }
 }
 
 async function applyShell(

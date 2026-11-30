@@ -130,13 +130,17 @@ export interface SceneHandle {
   trail?: [number, number, number][];
   /**
    * A move grip is a circle, a scale grip a yellow square, a stepped grip a
-   * ball; every other handle is an arrow.
+   * ball, a reference a dashed ring; every other handle is an arrow.
    */
-  kind?: 'arrow' | 'move' | 'ball' | 'square';
+  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring';
+  /** Present on a ring: the circle it traces on the surface of a cylinder. */
+  ring?: { center: [number, number, number]; axis: [number, number, number]; radius: number };
   /** Translation arrows take the colour of their world axis. */
   axis?: 'x' | 'y' | 'z';
   /** A short translation arrow keeps its screen length instead of a model size. */
   fixedLengthPx?: number;
+  /** A ball rides a dashed guide to its value; false leaves it bare. */
+  guide?: boolean;
   /** Size handles draw a dashed shaft; move arrows keep it solid. */
   shaft?: 'solid' | 'dashed';
   /** Only the arrowhead is grabbable; the shaft is just a dimension line. */
@@ -157,7 +161,7 @@ export interface SceneHandleScreen {
   tipY: number;
   value: number;
   enabled: boolean;
-  kind?: 'arrow' | 'move' | 'ball' | 'square';
+  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring';
 }
 
 /** A preview ghost as the scene draws it; exposed for tests and diagnostics. */

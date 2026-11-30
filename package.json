@@ -16,7 +16,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "e2e": "corepack pnpm --filter @icancad/web e2e",
-    "spike:occt": "node packages/kernel/scripts/spike.mjs"
+    "spike:occt": "node packages/kernel/scripts/spike.mjs",
+    "fixture:thread": "GENERATE_THREAD_FIXTURE=1 corepack pnpm --filter @icancad/web exec vitest run tests/threadFixture.test.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

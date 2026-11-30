@@ -61,6 +61,11 @@ export function startKernelWorker(options: KernelWorkerOptions = {}): void {
           postSuccess(scope, request.id, engine.makeFaceRevolve(request.params));
           break;
         }
+        case 'make-thread': {
+          await engine.init();
+          postSuccess(scope, request.id, engine.makeThread(request.params));
+          break;
+        }
         case 'boolean': {
           await engine.init();
           postSuccess(scope, request.id, engine.booleanShape(request.params));
