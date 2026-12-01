@@ -136,6 +136,9 @@ function referencedBodyIds(feature: Feature): string[] {
       return [...feature.bodyIds, ...feature.toolIds];
     case 'delete-body':
       return [feature.bodyId];
+    case 'component':
+      // An instance inserts objects of its own; it reads no body of the model.
+      return [];
   }
 }
 

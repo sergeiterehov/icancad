@@ -1,6 +1,14 @@
-import { activeModel } from '@icancad/model';
+import { activeModel, componentUsage } from '@icancad/model';
 import clsx from 'clsx';
-import { Boxes, ChevronDown, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  Boxes,
+  ChevronDown,
+  ChevronRight,
+  Component as ComponentIcon,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDocumentStore } from '../stores/documentStore';
@@ -20,30 +28,66 @@ export function ModelSwitcher() {
   const project = useDocumentStore((state) => state.project);
   const setActiveModel = useDocumentStore((state) => state.setActiveModel);
   const addModel = useDocumentStore((state) => state.addModel);
+  const addComponent = useDocumentStore((state) => state.addComponent);
+  const convertModelToComponent = useDocumentStore((state) => state.convertModelToComponent);
+  const requestComponentConvert = useUiStore((state) => state.requestComponentConvert);
   const renameModel = useDocumentStore((state) => state.renameModel);
   const deleteModel = useDocumentStore((state) => state.deleteModel);
   const expanded = useUiStore((state) => state.modelListExpanded);
   const setExpanded = useUiStore((state) => state.setModelListExpanded);
   const [renaming, setRenaming] = useState<string | null>(null);
   const model = activeModel(project);
-  const onlyModel = project.superObjects.length === 1;
+  const onlyModel =
+    project.superObjects.filter((superObject) => superObject.type === 'model').length <= 1;
 
-  const menuItems = (modelId: string): ContextMenuItem[] => [
-    {
-      id: 'rename',
-      label: t('model.rename'),
-      icon: <Pencil size={14} />,
-      onSelect: () => setRenaming(modelId),
-    },
-    {
-      id: 'delete',
-      label: t('model.delete'),
-      icon: <Trash2 size={14} />,
-      danger: true,
-      disabled: onlyModel,
-      onSelect: () => deleteModel(modelId),
-    },
-  ];
+  const menuItems = (modelId: string): ContextMenuItem[] => {
+    const target = project.superObjects.find((superObject) => superObject.id === modelId);
+    const isModel = target?.type === 'model';
+    // A component an instance reads cannot lose its form, and the one model the
+    // project keeps cannot go: the row says why instead of failing afterwards.
+    const usedBy = target?.type === 'component' ? componentUsage(project, modelId).length : 0;
+    return [
+      {
+        id: 'rename',
+        label: t('model.rename'),
+        icon: <Pencil size={14} />,
+        onSelect: () => setRenaming(modelId),
+      },
+      ...(isModel
+        ? [
+            {
+              id: 'convert',
+              label: t('model.convertToComponent'),
+              icon: <ComponentIcon size={14} />,
+              onSelect: () => convertModelToComponent(modelId, t('model.component')),
+            },
+          ]
+        : [
+            {
+              id: 'convert',
+              label: t('model.convertToModel'),
+              icon: <Boxes size={14} />,
+              disabled: usedBy > 0,
+              hint: usedBy > 0 ? t('model.usedBy', { count: usedBy }) : undefined,
+              onSelect: () => requestComponentConvert({ id: modelId, name: target?.name ?? '' }),
+            },
+          ]),
+      {
+        id: 'delete',
+        label: t('model.delete'),
+        icon: <Trash2 size={14} />,
+        danger: true,
+        disabled: usedBy > 0 || (isModel && onlyModel),
+        hint:
+          usedBy > 0
+            ? t('model.usedBy', { count: usedBy })
+            : isModel && onlyModel
+              ? t('model.lastModel')
+              : undefined,
+        onSelect: () => deleteModel(modelId),
+      },
+    ];
+  };
 
   return (
     <div className="model-switcher" data-testid="model-switcher">
@@ -77,6 +121,17 @@ export function ModelSwitcher() {
                   setRenaming(id);
                 },
               },
+              {
+                id: 'component',
+                label: t('model.componentDefaultName'),
+                icon: <ComponentIcon size={14} />,
+                onSelect: () => {
+                  const id = addComponent(t('model.componentDefaultName'));
+                  if (!id) return;
+                  setExpanded(true);
+                  setRenaming(id);
+                },
+              },
             ])
           }
         >
@@ -98,7 +153,11 @@ export function ModelSwitcher() {
                 {renaming === superObject.id ? (
                   <span className="tree-main">
                     <span className="tree-icon">
-                      <Boxes size={14} />
+                      {superObject.type === 'component' ? (
+                        <ComponentIcon size={14} />
+                      ) : (
+                        <Boxes size={14} />
+                      )}
                     </span>
                     <RenameInput
                       label={t('model.name')}
@@ -119,7 +178,11 @@ export function ModelSwitcher() {
                     onDoubleClick={() => setRenaming(superObject.id)}
                   >
                     <span className="tree-icon">
-                      <Boxes size={14} />
+                      {superObject.type === 'component' ? (
+                        <ComponentIcon size={14} />
+                      ) : (
+                        <Boxes size={14} />
+                      )}
                     </span>
                     <span className="tree-name">{superObject.name}</span>
                   </button>

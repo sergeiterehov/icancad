@@ -1,7 +1,14 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import { matchesNarrowLayout } from '../hooks/useNarrowLayout';
-import { useUiStore } from '../stores/uiStore';
+import { DEFAULT_DOCK_WIDTH, MIN_DOCK_WIDTH, useUiStore } from '../stores/uiStore';
 import { lastPointerType, primaryInputProfile } from '../viewport/inputProfile';
 import { useContextMenuStore } from './ContextMenu';
 import {
@@ -106,6 +113,35 @@ export function FloatDock({
 
   const held = subject !== null;
   const shown = pinnedPanels || (held ? subjectOpen : open);
+
+  // The edge of the dock is a grip: a panel is the user's room for a form, so
+  // its width follows the hand that drags it and outlives the session. A narrow
+  // screen has no room to give, so the grip is not drawn there.
+  const width = useUiStore((state) => state.dockWidths[side]);
+  const setDockWidth = useUiStore((state) => state.setDockWidth);
+  const [narrow, setNarrow] = useState(() => matchesNarrowLayout());
+  useEffect(() => {
+    const update = () => setNarrow(matchesNarrowLayout());
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+  const grabEdge = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const start = event.clientX;
+    const from = width;
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    const move = (moveEvent: PointerEvent) => {
+      const delta = (side === 'right' ? -1 : 1) * (moveEvent.clientX - start);
+      setDockWidth(side, from + delta);
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+  };
   // The rest of the layout follows what is on screen, not what the user asked
   // for: a panel unfolded by its subject takes the same room as one unfolded by
   // hand, and the bars and the cube keep clear of it either way.
@@ -244,6 +280,25 @@ export function FloatDock({
           show();
         }}
       />
+      {!narrow && (
+        <div
+          className="dock-resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={label}
+          aria-valuenow={width}
+          aria-valuemin={MIN_DOCK_WIDTH}
+          tabIndex={0}
+          onPointerDown={grabEdge}
+          onDoubleClick={() => setDockWidth(side, DEFAULT_DOCK_WIDTH[side])}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            const step = (event.key === 'ArrowRight' ? 1 : -1) * (side === 'right' ? -16 : 16);
+            setDockWidth(side, width + step);
+          }}
+        />
+      )}
       <aside
         className="dock-surface"
         aria-label={label}

@@ -38,6 +38,8 @@ import {
   sketchSectionPlane,
 } from '../sketch/sectionPlane';
 import { useStartupProgress } from '../hooks/useStartupProgress';
+import { instanceSketchSource } from '@icancad/model';
+import { instanceSketchObject, instanceSketchObjects } from '../component/instances';
 import { useDocumentStore } from '../stores/documentStore';
 import { useLiveModel, useLiveResolvedModel } from '../stores/liveEditStore';
 import { resolvedFeatureFor, useFormulaStore } from '../stores/formulaStore';
@@ -336,8 +338,10 @@ export function Viewport() {
     [editingPrimitive, resolvedProject],
   );
   const sectionPlanes = project.view.sectionPlanes;
-  const sectionEnabled = useUiStore((state) => state.sectionEnabled);
-  const sectionHandlesVisible = useUiStore((state) => state.sectionHandlesVisible);
+  const sectionEnabled = useUiStore((state) => state.sectionEnabledByModel[activeModelId] ?? true);
+  const sectionHandlesVisible = useUiStore(
+    (state) => state.sectionHandlesVisibleByModel[activeModelId] ?? true,
+  );
   const activeSketchId = useUiStore((state) => state.activeSketchId);
   const activeSketchReady = useUiStore((state) => state.activeSketchReady);
   const sketchTool = useUiStore((state) => state.sketchTool);
@@ -359,7 +363,9 @@ export function Viewport() {
   const pickingArrayOperations = useUiStore((state) => state.pickingArrayOperations);
   const pickingArrayFace = useUiStore((state) => state.pickingArrayFace);
   const pickingArrayPath = useUiStore((state) => state.pickingArrayPath);
-  const sketchSectionEnabled = useUiStore((state) => state.sketchSectionEnabled);
+  const sketchSectionEnabled = useUiStore(
+    (state) => state.sketchSectionEnabledByModel[activeModelId] ?? true,
+  );
   const sketchConstraintIds = useUiStore((state) => state.sketchConstraintIds);
   const sketchFrozenEntityIds = useUiStore((state) => state.sketchFrozenEntityIds);
   const sketchProblemConstraintIds = useUiStore((state) => state.sketchProblemConstraintIds);
@@ -1061,9 +1067,26 @@ export function Viewport() {
           object.kind === 'sketch'
             ? project.features.some(
                 (feature) => feature.id === object.id && feature.type === 'sketch',
-              )
+              ) || instanceSketchSource(project, object.id) !== null
             : project.bodies.some((candidate) => candidate.id === object.id);
         if (!exists) return;
+        // A sketch an instance inserted has no operation behind it: nothing in
+        // the object menu can rename, hide or delete it here.
+        const inserted =
+          object.kind === 'sketch'
+            ? instanceSketchObject(useDocumentStore.getState().project, project, object.id)
+            : undefined;
+        if (inserted) {
+          showContextMenu({ clientX: x, clientY: y, preventDefault: () => undefined }, [
+            {
+              id: 'inserted-sketch',
+              label: inserted.name,
+              onSelect: () =>
+                useDocumentStore.getState().select({ kind: 'sketch', id: inserted.id }),
+            },
+          ]);
+          return;
+        }
         // Opening a menu never changes the selection: the menu acts on the
         // clicked object, or on the whole selection when it includes that object.
         const targets = objectMenuTargets(project, store.selection, object);
@@ -1884,20 +1907,32 @@ export function Viewport() {
     // The edited operation is previewed on top of the cursor state, so a sketch
     // that is being configured or edited is drawn from that preview.
     const previewedId = preview?.featureId ?? null;
-    const sketchSource = sketchProjectionSources(
-      project.features.filter((feature): feature is SketchFeature => feature.type === 'sketch'),
-      (feature) => sketchFrameOf(resolvedFeatureFor(feature) ?? feature, sketchFrames[feature.id]),
+    // Sketches an instance inserted are objects of the model, drawn with the
+    // geometry the rebuild published for them; they are not operations and not
+    // editable, but they pick and project like any other sketch.
+    const insertedSketches = instanceSketchObjects(useDocumentStore.getState().project, project)
+      .filter((object) => sketchFrames[object.id] && sketchOverrides[object.id])
+      .map((object) => object.feature);
+    const sketchFeatures = [
+      ...project.features.filter((feature): feature is SketchFeature => feature.type === 'sketch'),
+      ...insertedSketches,
+    ];
+    const sketchSource = sketchProjectionSources(sketchFeatures, (feature) =>
+      sketchFrameOf(resolvedFeatureFor(feature) ?? feature, sketchFrames[feature.id]),
     );
-    const sketches = project.features
+    const sketches = sketchFeatures
       .filter(
         (feature): feature is SketchFeature =>
-          feature.type === 'sketch' &&
-          (ids.has(feature.id) || feature.id === previewedId || feature.id === activeSketchId) &&
-          sketchPlaneReady(feature) &&
-          (!featureErrors[feature.id] ||
-            (feature.id === activeSketchId && featureErrors[feature.id] === 'EXPRESSION_ERROR')) &&
-          (feature.id !== activeSketchId || activeSketchReady) &&
-          (objectVisible(project, sketchObjectId(feature.id)) || feature.id === activeSketchId),
+          (feature.type === 'sketch' &&
+            (ids.has(feature.id) || feature.id === previewedId || feature.id === activeSketchId) &&
+            sketchPlaneReady(feature) &&
+            (!featureErrors[feature.id] ||
+              (feature.id === activeSketchId &&
+                featureErrors[feature.id] === 'EXPRESSION_ERROR')) &&
+            (feature.id !== activeSketchId || activeSketchReady) &&
+            (objectVisible(project, sketchObjectId(feature.id)) ||
+              feature.id === activeSketchId)) ||
+          insertedSketches.includes(feature),
       )
       .map((feature) => {
         // The frozen frame from the rebuild at the sketch's place in the

@@ -177,10 +177,12 @@ test.describe('workspace', () => {
     expect((await activeModelInfo(page)).id).toBe(secondModel.id);
 
     await modelRows.filter({ hasText: 'Part B' }).first().click({ button: 'right' });
-    await page.getByRole('menuitem', { name: 'Delete model' }).click();
+    // The row menu of a model is named neutrally: it is the same menu a
+    // component has, and the dialog names what is being removed.
+    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Delete model?' });
     await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'Delete model' }).click();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(switcher.locator('.model-row')).toHaveCount(1);
     expect((await activeModelInfo(page)).id).toBe(firstModel.id);
     await expect(page.locator('.tree-row')).toHaveCount(1);

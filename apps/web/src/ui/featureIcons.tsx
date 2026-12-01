@@ -4,6 +4,7 @@ import {
   Box,
   Circle,
   CircleDot,
+  Component as ComponentIcon,
   Cone,
   Cuboid,
   Cylinder,
@@ -12,12 +13,12 @@ import {
   Ellipse,
   FileUp,
   Icon,
-  LayoutArrowDown,
   Layers,
   LineSquiggle,
   LoaderCircle,
   Move3d,
   PackageOpen,
+  SquareStack,
   Pill,
   Pyramid,
   SquaresIntersect,
@@ -34,7 +35,8 @@ export function ThreadIcon({ size = 16 }: { size?: number }) {
   return <Screw size={size} />;
 }
 
-export function ShellIcon({ size = 16 }: { size?: number }) {  return <PackageOpen size={size} />;
+export function ShellIcon({ size = 16 }: { size?: number }) {
+  return <PackageOpen size={size} />;
 }
 
 /** A sketch is drawn as a drafting compass, wherever the object is shown. */
@@ -165,11 +167,12 @@ export function FeatureIcon({ feature, size = 16 }: { feature: Feature; size?: n
     case 'thread':
       return <ThreadIcon size={size} />;
     case 'array':
-      return <LayoutArrowDown size={size} />;
+      return <SquareStack size={size} />;
     case 'transform':
       return <Move3d size={size} />;
+    case 'component':
+      return <ComponentIcon size={size} />;
     default:
       return <Layers size={size} />;
   }
 }
-

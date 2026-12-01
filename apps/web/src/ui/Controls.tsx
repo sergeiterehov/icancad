@@ -472,30 +472,42 @@ export function Button({
 
 export function PanelSection({
   title,
-  count,
+  titleAs = 'heading',
   icon,
   action,
   divided,
   className,
+  testId,
   children,
 }: {
   /** Omitted when the control above already names the section. */
   title?: string;
-  count?: number;
+  /**
+   * A heading opens a section of the panel; a label names a cluster of fields
+   * that belong together and reads like the name of a control.
+   */
+  titleAs?: 'heading' | 'label';
   icon?: ReactNode;
   action?: ReactNode;
   divided?: boolean;
   className?: string;
+  testId?: string;
   children: ReactNode;
 }) {
   return (
-    <section className={clsx('panel-section', divided && 'panel-section-divided', className)}>
+    <section
+      className={clsx('panel-section', divided && 'panel-section-divided', className)}
+      data-testid={testId}
+    >
       <header className="panel-section-header">
-        <span className="panel-section-title">
-          {icon && <span className="panel-section-icon">{icon}</span>}
-          {title}
-          {count !== undefined && <span className="panel-count">{count}</span>}
-        </span>
+        {titleAs === 'label' ? (
+          <span className="field-label">{title}</span>
+        ) : (
+          <span className="panel-section-title">
+            {icon && <span className="panel-section-icon">{icon}</span>}
+            {title}
+          </span>
+        )}
         {action}
       </header>
       {children}
@@ -522,6 +534,134 @@ export function Field({ label, children }: { label: string; children: ReactNode 
     <label className="field">
       <span className="field-label">{label}</span>
       {children}
+    </label>
+  );
+}
+
+/** A mark inside a field frame: the type of a value, the required star. */
+export function FieldMark({ children, label }: { children: ReactNode; label?: string }) {
+  return (
+    <span
+      className="dimension-mark"
+      aria-hidden={label ? undefined : true}
+      aria-label={label}
+      role={label ? 'img' : undefined}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** A button inside a field frame: the type of a parameter, the list of presets. */
+export function FieldAction({
+  label,
+  tooltip,
+  children,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  label: string;
+  tooltip?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip content={tooltip ?? label}>
+      <button type="button" className="dimension-action" aria-label={label} {...props}>
+        {children}
+      </button>
+    </Tooltip>
+  );
+}
+
+/** What a field shows while it is not being edited, when it is not its text. */
+export interface FieldDisplay {
+  text: string;
+  /** The value was computed, so it reads in the accent colour. */
+  accent?: boolean;
+}
+
+/**
+ * The one text input of the app drawn in a field frame: a value is edited in a
+ * draft and committed on Enter or when the field is left. A field that computes
+ * something shows the result — in the accent colour — until it is focused.
+ */
+export function DraftField({
+  label,
+  caption,
+  value,
+  display,
+  placeholder,
+  onCommit,
+  prefix,
+  suffix,
+  disabled,
+  autoFocus,
+  testId,
+}: {
+  label: string;
+  /** A small label above the frame, as the inspector writes its fields. */
+  caption?: ReactNode;
+  value: string;
+  /** What a resting field shows instead of `value`; the text itself by default. */
+  display?: FieldDisplay;
+  placeholder?: string;
+  onCommit: (value: string) => void;
+  prefix?: ReactNode;
+  suffix?: ReactNode;
+  disabled?: boolean;
+  /** Takes the caret as soon as the field is drawn, for a value being written. */
+  autoFocus?: boolean;
+  testId?: string;
+}) {
+  const resting = display ?? { text: value };
+  const [draft, setDraft] = useState(resting.text);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(resting.text);
+  }, [resting.text, focused]);
+
+  const frame = (
+    <span
+      className={clsx(
+        'dimension-field',
+        resting.accent && !focused && 'is-formula',
+        disabled && 'is-disabled',
+      )}
+    >
+      {prefix}
+      <input
+        className="dimension-input"
+        aria-label={caption ? undefined : label}
+        data-testid={testId}
+        value={draft}
+        placeholder={placeholder}
+        disabled={disabled}
+        autoFocus={autoFocus}
+        onChange={(event) => setDraft(event.target.value)}
+        onFocus={() => {
+          setFocused(true);
+          setDraft(value);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          if (draft !== value) onCommit(draft);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            setDraft(value);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+      {suffix}
+    </span>
+  );
+  if (caption === undefined) return frame;
+  return (
+    <label className="field">
+      <span className="field-label">{caption}</span>
+      {frame}
     </label>
   );
 }

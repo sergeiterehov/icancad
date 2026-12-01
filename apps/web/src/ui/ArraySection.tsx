@@ -243,7 +243,6 @@ export function ArraySection({ feature }: { feature: ArrayFeature }) {
       {feature.target === 'geometry' ? (
         <PickableSection
           title={t('array.operations')}
-          count={operationRows.length}
           picking={pickingOperations === feature.id}
           onTogglePicking={() =>
             setPickingOperations(pickingOperations === feature.id ? null : feature.id)
@@ -258,7 +257,6 @@ export function ArraySection({ feature }: { feature: ArrayFeature }) {
       ) : (
         <PickableSection
           title={t('array.targets')}
-          count={bodyRows.length}
           picking={pickingBodies === feature.id}
           onTogglePicking={() => setPickingBodies(pickingBodies === feature.id ? null : feature.id)}
           pickLabel={t('array.pickBodies')}
@@ -272,7 +270,6 @@ export function ArraySection({ feature }: { feature: ArrayFeature }) {
 
       <PanelSection
         title={t('array.directions')}
-        count={feature.directions.length}
         divided
         action={
           <IconButton
@@ -526,7 +523,6 @@ export function ArraySection({ feature }: { feature: ArrayFeature }) {
                 {direction.kind === 'path' && (
                   <PickableSection
                     title={t('array.curves')}
-                    count={direction.paths.length}
                     // The curves belong to the direction above them: no rule
                     // cutting the block in two.
                     divided={false}

@@ -63,12 +63,40 @@ async function addBox(page: Page) {
   await page.waitForTimeout(800);
 }
 
+/** The switch in the sections header: what turns the planes on and off. */
+function sectionSwitch(page: Page) {
+  return page.getByTestId('section-panel').getByRole('switch', { name: 'Sections' });
+}
+
+/** The right dock may have tucked away; a field in it needs it open and kept. */
+async function openRightDock(page: Page) {
+  const dock = page.locator('.dock-right');
+  if ((await dock.getAttribute('data-open')) === 'true') return;
+  // A hover only lends the panel: the tests that follow need it to stay while
+  // the pointer is busy elsewhere.
+  await page.evaluate(async () => {
+    const uiUrl = performance
+      .getEntriesByType('resource')
+      .map((entry) => entry.name)
+      .find((name) => name.includes('/src/stores/uiStore.ts'));
+    const ui = await import(uiUrl ?? '/src/stores/uiStore.ts');
+    ui.useUiStore.getState().setPinnedPanels(true);
+    ui.useUiStore.getState().setRightDockOpen(true);
+  });
+  await expect(dock).toHaveAttribute('data-open', 'true');
+}
+
+async function openSections(page: Page) {
+  await openRightDock(page);
+  await page.getByTestId('right-panel-tabs').getByRole('button', { name: 'Sections' }).click();
+}
+
 async function turnOnSections(page: Page) {
   await addBox(page);
-  await page
-    .getByRole('navigation', { name: 'Tools' })
-    .getByRole('button', { name: 'Section', exact: true })
-    .click();
+  await openSections(page);
+  const toggle = sectionSwitch(page);
+  if ((await toggle.getAttribute('aria-checked')) !== 'true') await toggle.click();
+  await page.getByRole('button', { name: 'Add plane' }).click();
   await expect(page.locator('.section-plane').first()).toBeVisible();
   await page.waitForTimeout(500);
 }
@@ -84,12 +112,28 @@ test.describe('turning sections on', () => {
     // The pointer stands over the model, not over the panel.
     await page.mouse.move(640, 300);
 
-    await page
-      .getByRole('navigation', { name: 'Tools' })
-      .getByRole('button', { name: 'Section', exact: true })
-      .click();
+    // The switch lives inside the panel, so it is thrown from the store here:
+    // what is under test is the panel coming out to meet the hand that turned
+    // the sections on, the way a hover does.
+    await page.evaluate(async () => {
+      const url = (name: string) =>
+        performance
+          .getEntriesByType('resource')
+          .map((entry) => entry.name)
+          .find((candidate) => candidate.includes(name));
+      const ui = await import(url('/src/stores/uiStore.ts') ?? '/src/stores/uiStore.ts');
+      const doc = await import(
+        url('/src/stores/documentStore.ts') ?? '/src/stores/documentStore.ts'
+      );
+      const modelId = doc.useDocumentStore.getState().project.activeSuperObjectId;
+      ui.useUiStore.getState().setSectionEnabled(modelId, true);
+    });
     await expect(right).toHaveAttribute('data-open', 'true');
-    await expect(page.locator('.section-plane').first()).toBeVisible();
+    // The tabs are the panel's own fixtures, and the sections are among them.
+    await expect(page.getByTestId('right-panel-tabs')).toBeVisible();
+    await expect(
+      page.getByTestId('right-panel-tabs').getByRole('button', { name: 'Sections' }),
+    ).toBeVisible();
 
     // Nothing is on the panel, so the same pause a departure gives it takes it
     // away again.
@@ -125,12 +169,10 @@ test.describe('section plane handles', () => {
 
     // The wish is a session setting: sections off and on keeps the grips away.
     await toggle.click();
-    const sectionTool = page
-      .getByRole('navigation', { name: 'Tools' })
-      .getByRole('button', { name: 'Section', exact: true });
-    await sectionTool.click();
+    const switches = sectionSwitch(page);
+    await switches.click();
     await expect(page.getByTestId('section-handles-toggle')).toHaveCount(0);
-    await sectionTool.click();
+    await switches.click();
     await expect(page.getByTestId('section-handles-toggle')).not.toHaveAttribute(
       'data-active',
       'true',
@@ -249,14 +291,11 @@ test.describe('section plane handles', () => {
 
     await expect(plane.getByRole('combobox', { name: 'Plane orientation' })).toHaveValue('x');
 
-    // The last plane goes away with its grips; the panel goes with it, and the
-    // section tool brings the next plane back with the handles on.
+    // The last plane goes away with its grips; the next one comes back with the
+    // handles on, as a plane added to an empty list always does.
     await plane.getByRole('button', { name: 'Remove plane' }).click();
     await expect(page.locator('.section-plane')).toHaveCount(0);
-    await page
-      .getByRole('navigation', { name: 'Tools' })
-      .getByRole('button', { name: 'Section', exact: true })
-      .click();
+    await page.getByRole('button', { name: 'Add plane' }).click();
     await expect(page.locator('.section-plane')).toHaveCount(1);
     await expect.poll(async () => (await handleScreens(page)).length).toBe(3);
     await expect(page.getByTestId('section-handles-toggle')).toHaveAttribute('data-active', 'true');

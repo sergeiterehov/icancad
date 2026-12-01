@@ -4,18 +4,26 @@ import {
   BODY_COLORS,
   HISTORY_START,
   CommandError,
+  createComponent,
+  createComponentInstance,
   createId,
   createModel,
   createProject,
+  componentById,
+  componentUsage,
   defaultRevolve,
   dependentFeaturesOf,
   objectName,
   objectVisible,
+  publishedObjects,
+  resolveBody,
   sketchObjectId,
   featureBodyId,
   getParameter,
   insertionPoint,
   historyInsertIndex,
+  innerComponentObjectId,
+  instanceSketchSource,
   isFeatureInHistory,
   DEFAULT_MESH_UNIT,
   isMeshObject,
@@ -27,6 +35,9 @@ import {
   type BodyEdgeRef,
   type BodyFaceRef,
   type BodyRef,
+  type ComponentInstanceFeature,
+  type ComponentParameter,
+  type ComponentPreset,
   type BooleanFeature,
   type Command,
   type EdgeTreatmentFeature,
@@ -266,6 +277,37 @@ interface DocumentState {
   renameProject: (name: string) => void;
   /** Adds a model and makes it active; returns its id, or null when it failed. */
   addModel: (name: string) => string | null;
+  /** Adds an empty component and makes it active. */
+  addComponent: (name: string) => string | null;
+  /**
+   * Turns a model into a component and leaves an instance of it in a new model,
+   * which becomes the part the user edits.
+   */
+  convertModelToComponent: (modelId: string, componentPrefix: string) => boolean;
+  /** Turns a component that no instance uses back into a plain model. */
+  convertComponentToModel: (componentId: string) => boolean;
+  /** Places an instance of a component at the origin of the active model. */
+  addComponentInstance: (componentId: string) => string | null;
+  /** Sets one parameter of an instance; `null` falls back to the default. */
+  setInstanceParameter: (
+    featureId: string,
+    parameterId: string,
+    value: ParamValue | string | null,
+  ) => void;
+  addComponentParameter: (componentId: string, parameter: ComponentParameter) => void;
+  updateComponentParameter: (
+    componentId: string,
+    parameterId: string,
+    patch: Partial<Omit<ComponentParameter, 'id'>>,
+  ) => void;
+  removeComponentParameter: (componentId: string, parameterId: string) => void;
+  addComponentPreset: (componentId: string, preset: ComponentPreset) => void;
+  updateComponentPreset: (
+    componentId: string,
+    presetId: string,
+    patch: Partial<Omit<ComponentPreset, 'id'>>,
+  ) => void;
+  removeComponentPreset: (componentId: string, presetId: string) => void;
   /** Switches the edited model without an undo step. */
   setActiveModel: (modelId: string) => void;
   renameModel: (modelId: string, name: string) => void;
@@ -474,6 +516,11 @@ function exists(model: Model, item: SelectionItem, editingFeatureId: string | nu
     case 'group':
       return model.groups.some((group) => group.id === item.id);
     case 'sketch':
+      if (instanceSketchSource(model, item.id) !== null) {
+        // A sketch an instance inserted is an object, not an operation of this
+        // history: the instance itself is what has to be built.
+        return true;
+      }
       return model.features.some(
         (feature) =>
           feature.id === item.id && feature.type === 'sketch' && isFeatureInHistory(model, item.id),
@@ -807,6 +854,41 @@ function openPicker(ui: ReturnType<typeof useUiStore.getState>): boolean {
     ui.pickingArrayOperations ??
     ui.pickingTransformTargets,
   );
+}
+
+/** The kind an inserted object has inside the component; undefined is a solid. */
+function innerBodyKind(
+  project: Project,
+  feature: ComponentInstanceFeature,
+  bodyId: string,
+): 'solid' | 'mesh' | undefined {
+  const component = componentById(project, feature.componentId);
+  const innerId = innerComponentObjectId(feature.id, bodyId);
+  if (!component || innerId === null) return undefined;
+  const inner = component.bodies.find((body) => body.id === innerId);
+  return inner?.kind === 'mesh' ? 'mesh' : undefined;
+}
+
+/**
+ * The name and colour an object of an instance gets from the component: one
+ * object carries the instance's own name, several are prefixed with it so the
+ * tree tells them apart. A mesh keeps the colour of the mesh inside.
+ */
+function describedComponentBody(
+  project: Project,
+  feature: ComponentInstanceFeature,
+  bodyId: string,
+): { name: string; color: string; visible: boolean } | null {
+  const component = componentById(project, feature.componentId);
+  const innerId = innerComponentObjectId(feature.id, bodyId);
+  if (!component || innerId === null) return null;
+  const inner = component.bodies.find((body) => body.id === innerId);
+  if (!inner) return null;
+  const described = resolveBody(component, inner);
+  const published = publishedObjects(component);
+  const count = published.bodies.length + published.meshes.length;
+  const name = count <= 1 ? feature.name : `${feature.name} / ${described.name}`;
+  return { name, color: described.color, visible: true };
 }
 
 export const useDocumentStore = create<DocumentState>((set, get) => ({
@@ -2478,21 +2560,38 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       const existing = activeModel(project).bodies.filter((body) => body.createdBy === featureId);
       for (const bodyId of bodyIds) {
         if (existing.some((body) => body.id === bodyId)) continue;
-        commands.push({ type: 'body/add', body: { id: bodyId, createdBy: featureId } });
+        // An object an instance inserted keeps the kind it has inside the
+        // component: a mesh stays a mesh and never becomes a solid target.
+        const componentKind =
+          feature.type === 'component' ? innerBodyKind(project, feature, bodyId) : undefined;
+        commands.push({
+          type: 'body/add',
+          body: {
+            id: bodyId,
+            createdBy: featureId,
+            ...(componentKind ? { kind: componentKind } : {}),
+          },
+        });
         // A body that comes back keeps the properties it had before.
         if (activeModel(project).metadata[bodyId]) continue;
+        const fromComponent =
+          feature.type === 'component'
+            ? describedComponentBody(project, feature, bodyId)
+            : undefined;
         commands.push({
           type: 'metadata/patch',
           objectId: bodyId,
-          patch: {
+          patch: fromComponent ?? {
             name: `${i18n.t('inspector.body')} ${nextNumber}`,
             bodyIndex: nextNumber,
             color: BODY_COLORS[existingCount % BODY_COLORS.length] ?? '#6ea8fe',
             visible: true,
           },
         });
-        nextNumber += 1;
-        existingCount += 1;
+        if (!fromComponent) {
+          nextNumber += 1;
+          existingCount += 1;
+        }
       }
       for (const body of existing) {
         if (bodyIds.includes(body.id) || staleBodies.has(body.id)) continue;
@@ -2544,6 +2643,136 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     return model.id;
   },
 
+  addComponent: (baseName) => {
+    get().endFeatureEdit();
+    const state = get();
+    const component = createComponent(nextModelName(state.project, baseName));
+    if (
+      !state.apply(
+        { type: 'model/add', model: component },
+        { type: 'model/activate', modelId: component.id },
+      )
+    ) {
+      return null;
+    }
+    const ui = useUiStore.getState();
+    ui.endPicking();
+    ui.setActiveSketch(null);
+    ui.setTimelineGroup(null);
+    useKernelStore.getState().clearScene();
+    set({ selection: [], editingFeatureId: null, freshFeatureId: null, applyGesture: null });
+    return component.id;
+  },
+
+  convertModelToComponent: (modelId, componentPrefix) => {
+    get().endFeatureEdit();
+    const state = get();
+    const source = state.project.superObjects.find((superObject) => superObject.id === modelId);
+    if (!source) return false;
+    // The component is named after the part it was made from; the model that
+    // keeps the original name is the one the user goes on editing.
+    const componentName = nextModelName(state.project, `${componentPrefix} ${source.name}`.trim());
+    if (
+      !state.apply({
+        type: 'component/convert-model',
+        modelId,
+        modelName: source.name,
+        componentName,
+      })
+    ) {
+      return false;
+    }
+    const ui = useUiStore.getState();
+    ui.endPicking();
+    ui.setActiveSketch(null);
+    ui.setTimelineGroup(null);
+    useKernelStore.getState().clearScene();
+    set({ selection: [], editingFeatureId: null, freshFeatureId: null, applyGesture: null });
+    return true;
+  },
+
+  convertComponentToModel: (componentId) => {
+    get().endFeatureEdit();
+    const state = get();
+    const component = componentById(state.project, componentId);
+    if (!component || component.type !== 'component') return false;
+    if (componentUsage(state.project, component.id).length > 0) {
+      useUiStore.getState().showToast('errors.COMPONENT_IN_USE', 'error');
+      return false;
+    }
+    if (!state.apply({ type: 'component/convert-to-model', componentId })) return false;
+    useUiStore.getState().setComponentPreset(component.id, null);
+    useKernelStore.getState().clearScene();
+    set({ selection: [], editingFeatureId: null, freshFeatureId: null, applyGesture: null });
+    return true;
+  },
+
+  addComponentInstance: (componentId) => {
+    // Placing an instance commits whatever operation was being configured: it
+    // belongs at the cursor, not inside an edit.
+    get().endFeatureEdit();
+    const state = get();
+    const component = componentById(state.project, componentId);
+    if (!component) return null;
+    const feature = createComponentInstance(componentId, component.name);
+    if (!state.apply(...addFeatureCommands(activeModel(state.project), feature))) return null;
+    selectFeatureForEditing(feature.id, set);
+    return feature.id;
+  },
+
+  setInstanceParameter: (featureId, parameterId, value) => {
+    const state = get();
+    const feature = activeModel(state.project).features.find(
+      (candidate): candidate is ComponentInstanceFeature =>
+        candidate.id === featureId && candidate.type === 'component',
+    );
+    if (!feature) return;
+    const parameters = { ...(feature.parameters ?? {}) };
+    if (value === null) delete parameters[parameterId];
+    else parameters[parameterId] = value;
+    state.apply({ type: 'feature/replace', feature: { ...feature, parameters } });
+  },
+
+  addComponentParameter: (componentId, parameter) => {
+    get().apply({ type: 'component/parameter/add', componentId, parameter });
+  },
+
+  updateComponentParameter: (componentId, parameterId, patch) => {
+    const state = get();
+    const component = componentById(state.project, componentId);
+    const parameter = component?.parameters?.find((candidate) => candidate.id === parameterId);
+    if (!component || !parameter) return;
+    state.apply({
+      type: 'component/parameter/replace',
+      componentId,
+      parameter: { ...parameter, ...patch },
+    });
+  },
+
+  removeComponentParameter: (componentId, parameterId) => {
+    get().apply({ type: 'component/parameter/remove', componentId, parameterId });
+  },
+
+  addComponentPreset: (componentId, preset) => {
+    get().apply({ type: 'component/preset/add', componentId, preset });
+  },
+
+  updateComponentPreset: (componentId, presetId, patch) => {
+    const state = get();
+    const component = componentById(state.project, componentId);
+    const preset = component?.presets?.find((candidate) => candidate.id === presetId);
+    if (!component || !preset) return;
+    state.apply({
+      type: 'component/preset/replace',
+      componentId,
+      preset: { ...preset, ...patch },
+    });
+  },
+
+  removeComponentPreset: (componentId, presetId) => {
+    get().apply({ type: 'component/preset/remove', componentId, presetId });
+  },
+
   setActiveModel: (modelId) => {
     const state = get();
     if (state.project.activeSuperObjectId === modelId) return;
@@ -2575,7 +2804,14 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const project = get().project;
     const model = project.superObjects.find((superObject) => superObject.id === modelId);
     if (!model) return;
-    if (project.superObjects.length === 1) {
+    if (model.type === 'component' && componentUsage(project, model.id).length > 0) {
+      useUiStore.getState().showToast('errors.COMPONENT_IN_USE', 'error');
+      return;
+    }
+    if (
+      project.superObjects.filter((superObject) => superObject.type === 'model').length <= 1 &&
+      model.type === 'model'
+    ) {
       useUiStore.getState().showToast('errors.LAST_MODEL', 'error');
       return;
     }

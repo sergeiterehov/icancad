@@ -385,7 +385,6 @@ export function ThreadSection({ feature }: { feature: ThreadFeature }) {
 
       <PickableSection
         title={t('thread.targets')}
-        count={faceRows.length}
         picking={pickingThreadFaces === feature.id}
         onTogglePicking={() =>
           setPickingThreadFaces(pickingThreadFaces === feature.id ? null : feature.id)

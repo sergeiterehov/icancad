@@ -2,6 +2,9 @@ import { createId } from './ids';
 import { PROJECT_SCHEMA_VERSION } from './schemas';
 import type {
   BodyRef,
+  Component,
+  ComponentInstanceFeature,
+  ComponentParameter,
   Model,
   ObjectMetadata,
   Project,
@@ -71,6 +74,51 @@ export function createModel(name = 'Model'): Model {
   };
 }
 
+/** A component starts as an empty model with a form of its own. */
+export function createComponent(name = 'Component'): Component {
+  return { ...createModel(name), type: 'component', parameters: [], presets: [] };
+}
+
+/** A fresh parameter of a component; the form is filled in by the user. */
+export function createComponentParameter(
+  name: string,
+  title = name,
+  type: ComponentParameter['type'] = 'number',
+  value = '10',
+  unit: ComponentParameter['unit'] = type === 'number' ? 'mm' : 'none',
+): ComponentParameter {
+  return { id: createId('param'), name, title, type, unit, default: value };
+}
+
+export function isComponent(superObject: SuperObject): superObject is Component {
+  return superObject.type === 'component';
+}
+
+export function componentParameters(model: Model): ComponentParameter[] {
+  return isComponent(model) ? model.parameters : [];
+}
+
+/** A new instance of a component, placed on the world origin. */
+export function createComponentInstance(
+  componentId: string,
+  name: string,
+  id = createId('feat'),
+): ComponentInstanceFeature {
+  return {
+    id,
+    name,
+    suppressed: false,
+    type: 'component',
+    componentId,
+    parameters: {},
+    transform: {
+      translation: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: 1,
+    },
+  };
+}
+
 export function createProject(name = 'Untitled project', modelName = 'Model'): Project {
   const now = new Date().toISOString();
   const model = createModel(modelName);
@@ -124,6 +172,50 @@ export function nextModelName(project: Project, base: string): string {
 
 export function featureBodyId(featureId: string, index = 0): string {
   return `${featureId}:solid-${index}`;
+}
+
+/**
+ * An object an instance inserts keeps the id it has inside the component, put
+ * into the instance's own scope: the body of a component becomes
+ * `<instance>:part-<body>`. The same id is used for a mesh and for a sketch
+ * object, so every publisher of the component keeps its identity.
+ */
+export function componentBodyId(instanceId: string, innerId: string): string {
+  return `${instanceId}:part-${innerId}`;
+}
+
+/** A mesh is an object of its own kind and keeps the same scoped id. */
+export const componentMeshId = componentBodyId;
+
+export function componentSketchObjectId(instanceId: string, innerSketchId: string): string {
+  return `${instanceId}:sketch-${innerSketchId}`;
+}
+
+/**
+ * The object inside the component an inserted object came from; `null` when the
+ * id does not belong to that instance.
+ */
+export function innerComponentObjectId(instanceId: string, objectId: string): string | null {
+  const prefix = `${instanceId}:part-`;
+  return objectId.startsWith(prefix) ? objectId.slice(prefix.length) : null;
+}
+
+export function innerSketchObjectId(instanceId: string, objectId: string): string | null {
+  const prefix = `${instanceId}:sketch-`;
+  return objectId.startsWith(prefix) ? objectId.slice(prefix.length) : null;
+}
+
+/**
+ * The instance an inserted sketch object belongs to, when the id names one.
+ * The object is not an operation of the model, so every consumer that walks
+ * features has to recognise it by its scope.
+ */
+export function instanceSketchSource(model: Model, objectId: string): string | null {
+  for (const feature of model.features) {
+    if (feature.type !== 'component') continue;
+    if (innerSketchObjectId(feature.id, objectId) !== null) return feature.id;
+  }
+  return null;
 }
 
 /** A revolve starts as a full turn around the world Z axis. */

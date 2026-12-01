@@ -143,7 +143,6 @@ export function VariablesSection({ modelId }: { modelId?: string }) {
   return (
     <PanelSection
       title={t('formula.variables')}
-      count={variables.length}
       divided
       action={
         <IconButton label={t('formula.variableAdd')} className="tiny" onClick={add}>
@@ -151,113 +150,111 @@ export function VariablesSection({ modelId }: { modelId?: string }) {
         </IconButton>
       }
     >
-      <div data-testid={model ? 'model-variables-section' : 'variables-section'}>
-        {variables.length === 0 ? (
-          <p className="panel-hint">{t('formula.empty')}</p>
-        ) : (
-          <div className="variables-list" role="list">
-            {variables.map((variable) => {
-              const error = rowError(variable);
-              const value = resolution?.variableValues[variable.name];
-              return (
-                <div className="variable-row" role="listitem" key={variable.id}>
-                  <div className="variable-main">
-                    <Tooltip
-                      content={
-                        variable.type === 'number'
-                          ? t('formula.typeNumber')
-                          : t('formula.typeString')
+      {variables.length > 0 && (
+        <div
+          data-testid={model ? 'model-variables-section' : 'variables-section'}
+          className="variables-list"
+          role="list"
+        >
+          {variables.map((variable) => {
+            const error = rowError(variable);
+            const value = resolution?.variableValues[variable.name];
+            return (
+              <div className="variable-row" role="listitem" key={variable.id}>
+                <div className="variable-main">
+                  <Tooltip
+                    content={
+                      variable.type === 'number' ? t('formula.typeNumber') : t('formula.typeString')
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="variable-type"
+                      aria-label={t('formula.typeNumber')}
+                      onClick={(event) =>
+                        showContextMenu(event, [
+                          {
+                            id: 'number',
+                            label: t('formula.typeNumber'),
+                            icon: <Hash size={14} />,
+                            onSelect: () => changeType(variable, 'number'),
+                          },
+                          {
+                            id: 'string',
+                            label: t('formula.typeString'),
+                            icon: <Type size={14} />,
+                            onSelect: () => changeType(variable, 'string'),
+                          },
+                        ])
                       }
                     >
-                      <button
-                        type="button"
-                        className="variable-type"
-                        aria-label={t('formula.typeNumber')}
-                        onClick={(event) =>
-                          showContextMenu(event, [
-                            {
-                              id: 'number',
-                              label: t('formula.typeNumber'),
-                              icon: <Hash size={14} />,
-                              onSelect: () => changeType(variable, 'number'),
-                            },
-                            {
-                              id: 'string',
-                              label: t('formula.typeString'),
-                              icon: <Type size={14} />,
-                              onSelect: () => changeType(variable, 'string'),
-                            },
-                          ])
-                        }
-                      >
-                        {variable.type === 'number' ? <Hash size={13} /> : <Type size={13} />}
-                      </button>
-                    </Tooltip>
-                    {renaming === variable.id ? (
-                      <RenameInput
-                        label={t('formula.name')}
-                        value={variable.name}
-                        onCommit={(name) => void changeName(variable, name)}
-                        onCancel={() => setRenaming(null)}
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        className="variable-name"
-                        onClick={() => setRenaming(variable.id)}
-                      >
-                        {variable.name}
-                      </button>
-                    )}
-                    {variable.type === 'number' ? (
-                      <ParamField
-                        label={`${variable.name} · ${t('formula.source')}`}
-                        value={authoredSource(variable.source)}
-                        resolved={typeof value === 'number' ? value : undefined}
-                        allowNegative
-                        error={error}
-                        onCommit={(next) =>
-                          replace({
-                            ...variable,
-                            source: typeof next === 'number' ? String(next) : next.formula,
-                          })
-                        }
-                      />
-                    ) : (
-                      <TextSourceInput
-                        label={`${variable.name} · ${t('formula.value')}`}
-                        value={variable.source}
-                        onCommit={(source) => replace({ ...variable, source })}
-                      />
-                    )}
-                    <IconButton
-                      label={t('formula.variableDelete')}
-                      tooltip={t('formula.variableDelete')}
-                      className="tiny"
-                      onClick={() =>
-                        model
-                          ? apply({
-                              type: 'model-variable/remove',
-                              modelId: model.id,
-                              variableId: variable.id,
-                            })
-                          : apply({ type: 'variable/remove', variableId: variable.id })
-                      }
+                      {variable.type === 'number' ? <Hash size={13} /> : <Type size={13} />}
+                    </button>
+                  </Tooltip>
+                  {renaming === variable.id ? (
+                    <RenameInput
+                      label={t('formula.name')}
+                      value={variable.name}
+                      onCommit={(name) => void changeName(variable, name)}
+                      onCancel={() => setRenaming(null)}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="variable-name"
+                      onClick={() => setRenaming(variable.id)}
                     >
-                      <Trash2 size={13} />
-                    </IconButton>
-                  </div>
-                  {(problem?.id === variable.id || error) && (
-                    <p className="variable-error">
-                      {problem?.id === variable.id ? problem.message : error}
-                    </p>
+                      {variable.name}
+                    </button>
                   )}
+                  {variable.type === 'number' ? (
+                    <ParamField
+                      label={`${variable.name} · ${t('formula.source')}`}
+                      value={authoredSource(variable.source)}
+                      resolved={typeof value === 'number' ? value : undefined}
+                      allowNegative
+                      error={error}
+                      onCommit={(next) =>
+                        replace({
+                          ...variable,
+                          source: typeof next === 'number' ? String(next) : next.formula,
+                        })
+                      }
+                    />
+                  ) : (
+                    <TextSourceInput
+                      label={`${variable.name} · ${t('formula.value')}`}
+                      value={variable.source}
+                      onCommit={(source) => replace({ ...variable, source })}
+                    />
+                  )}
+                  <IconButton
+                    label={t('formula.variableDelete')}
+                    tooltip={t('formula.variableDelete')}
+                    className="tiny"
+                    onClick={() =>
+                      model
+                        ? apply({
+                            type: 'model-variable/remove',
+                            modelId: model.id,
+                            variableId: variable.id,
+                          })
+                        : apply({ type: 'variable/remove', variableId: variable.id })
+                    }
+                  >
+                    <Trash2 size={13} />
+                  </IconButton>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                {(problem?.id === variable.id || error) && (
+                  <p className="variable-error">
+                    {problem?.id === variable.id ? problem.message : error}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </PanelSection>
   );
 }

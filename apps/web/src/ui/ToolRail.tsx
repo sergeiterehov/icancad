@@ -1,4 +1,9 @@
-import { activeModel, type PrimitiveKind } from '@icancad/model';
+import {
+  activeModel,
+  componentWouldCycle,
+  projectComponents,
+  type PrimitiveKind,
+} from '@icancad/model';
 import {
   Blend,
   Circle,
@@ -6,6 +11,7 @@ import {
   Cuboid,
   Cylinder,
   Torus,
+  Component as ComponentIcon,
   LayersArrowUp,
   Hexagon,
   Pill,
@@ -26,12 +32,11 @@ import { sketchPlaneFromSelection } from '../sketch/facePlane';
 import { startSketchOnFace } from '../sketch/startSketchOnFace';
 import { useDocumentStore } from '../stores/documentStore';
 import { useKernelStore } from '../stores/kernelStore';
-import { toggleContextMenu } from './ContextMenu';
+import { toggleContextMenu, type ContextMenuItem } from './ContextMenu';
 import { useUiStore } from '../stores/uiStore';
 import { IconButton } from './Controls';
 import { EdgeToolIcon } from './edgeIcons';
 import { ShellIcon, SketchIcon, ThreadIcon } from './featureIcons';
-import { SectionTool } from './SectionTool';
 
 export function ToolRail() {
   const { t } = useTranslation();
@@ -45,6 +50,13 @@ export function ToolRail() {
   const addBoolean = useDocumentStore((state) => state.addBoolean);
   const addArray = useDocumentStore((state) => state.addArray);
   const addPrimitive = useDocumentStore((state) => state.addPrimitive);
+  const addComponentInstance = useDocumentStore((state) => state.addComponentInstance);
+  const project = useDocumentStore((state) => state.project);
+  const activeId = project.activeSuperObjectId;
+  // A component cannot be inserted into itself, directly or through another
+  // component that already holds it. It stays in the list with the reason, so
+  // the menu does not silently lose an entry the user expects to find.
+  const components = projectComponents(project);
   const openSketchMenu = (event: MouseEvent<HTMLButtonElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const sideHint = { XY: 'sideTop', XZ: 'sideFront', YZ: 'sideRight' } as const;
@@ -92,7 +104,7 @@ export function ToolRail() {
     ) => {
       addPrimitive(t(labelKey), kind);
     };
-    toggleContextMenu('primitive-menu', rect.left, rect.bottom + 6, [
+    const items: ContextMenuItem[] = [
       {
         id: 'box',
         label: t('features.cube'),
@@ -135,7 +147,27 @@ export function ToolRail() {
         icon: <Pill size={14} />,
         onSelect: () => create('capsule', 'features.capsule'),
       },
-    ]);
+    ];
+    // Only a project that has components gets the section: primitives alone
+    // keep the menu as it was.
+    if (components.length > 0) {
+      items.push(
+        { id: 'components-separator', separator: true },
+        { id: 'components-heading', heading: t('components.heading') },
+        ...components.map((component) => {
+          const cycle = componentWouldCycle(project, activeId, component.id);
+          return {
+            id: `component:${component.id}`,
+            label: component.name,
+            icon: <ComponentIcon size={14} />,
+            disabled: cycle,
+            hint: cycle ? t('components.cannotInsertSelf') : undefined,
+            onSelect: () => addComponentInstance(component.id),
+          };
+        }),
+      );
+    }
+    toggleContextMenu('primitive-menu', rect.left, rect.bottom + 6, items);
   };
 
   return (
@@ -258,10 +290,6 @@ export function ToolRail() {
       >
         <Blend size={17} />
       </IconButton>
-
-      <div className="tool-separator" />
-
-      <SectionTool />
     </nav>
   );
 }

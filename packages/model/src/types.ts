@@ -80,7 +80,8 @@ export type FeatureType =
   | 'boolean'
   | 'thread'
   | 'delete-body'
-  | 'transform';
+  | 'transform'
+  | 'component';
 
 export interface FeatureBase {
   id: string;
@@ -728,6 +729,28 @@ export interface ArrayFeature extends FeatureBase {
   directions: ArrayDirection[];
 }
 
+/**
+ * A parameter value written on an instance: a number, a formula that resolves to
+ * one in the model that holds the instance, or the text of a string parameter.
+ */
+export type ComponentParameterValue = ParamValue | string;
+
+/**
+ * An instance of a component: one operation of the model that replays the
+ * component's own operations and inserts what the component publishes. The
+ * component is a super-object of the same project, and its parameters are filled
+ * in here — an absent value means the component's default.
+ */
+export interface ComponentInstanceFeature extends FeatureBase {
+  type: 'component';
+  /** The component super-object the instance repeats. */
+  componentId: string;
+  /** Values by parameter id; absent entries take the component's default. */
+  parameters?: Record<string, ComponentParameterValue>;
+  /** Where the component's objects land in this model. */
+  transform: Transform;
+}
+
 export type Feature =
   | PrimitiveFeature
   | ImportMeshFeature
@@ -743,7 +766,8 @@ export type Feature =
   | BooleanFeature
   | ThreadFeature
   | DeleteBodyFeature
-  | TransformFeature;
+  | TransformFeature
+  | ComponentInstanceFeature;
 
 // An object is a ref produced by an operation; its properties live in
 // `Project.metadata` under the same id (ADR 0007). Imported meshes are objects
@@ -808,7 +832,12 @@ export interface ViewState {
  * stores a discriminated list rather than a flat feature history.
  */
 export interface Model {
-  type: 'model';
+  /**
+   * A component is a model with a form: it builds the same history and is edited
+   * in the same workspace, and the only thing its kind changes is that instances
+   * may repeat it.
+   */
+  type: 'model' | 'component';
   id: string;
   name: string;
   features: Feature[];
@@ -820,7 +849,53 @@ export interface Model {
   variables: Variable[];
   /** Folders of the timeline; they never change the build order. */
   groups: FeatureGroup[];
+  /** The form of a component: inputs its instances fill in. */
+  parameters?: ComponentParameter[];
+  /** Named parameter sets used to preview the component while editing it. */
+  presets?: ComponentPreset[];
 }
+
+/**
+ * One input of a component. It is declared before the variables, so a formula
+ * in a variable or in an operation may read a parameter by name, and an
+ * instance may give it a value of its own.
+ */
+/** What a numeric parameter measures: a length, an angle, or a bare count. */
+export type ParameterUnit = 'mm' | 'deg' | 'none';
+
+export interface ComponentParameter {
+  id: string;
+  /**
+   * Python identifier the formulas of the component read. Empty while the
+   * author is still naming it: such a parameter is not offered to instances and
+   * formulas cannot read it yet.
+   */
+  name: string;
+  /** Visible name; when empty the UI shows the code instead. */
+  title: string;
+  type: VariableType;
+  /** What a number is measured in; a string has none. */
+  unit?: ParameterUnit;
+  /** number: a Python expression; string: the text itself. Empty means zero. */
+  default: string;
+  /** What the parameter is for; shown as a tooltip beside its name. */
+  description?: string;
+}
+
+/** A set of parameter values used to preview the component while editing it. */
+export interface ComponentPreset {
+  id: string;
+  name: string;
+  /** Parameter id -> the expression or text, as a parameter default is. */
+  values: Record<string, string>;
+}
+
+/** A component is a model that instances can repeat. */
+export type Component = Model & {
+  type: 'component';
+  parameters: ComponentParameter[];
+  presets: ComponentPreset[];
+};
 
 /**
  * A folder of the operations strip (ADR 0032). It holds no order of its own:
@@ -832,11 +907,11 @@ export interface FeatureGroup {
   parentId: string | null;
 }
 
-/** The project's top level: models now, assemblies later. */
+/** The project's top level: models and components now, assemblies later. */
 export type SuperObject = Model;
 
 export interface Project {
-  schemaVersion: 10;
+  schemaVersion: 12;
   id: string;
   name: string;
   units: 'mm';
@@ -862,4 +937,6 @@ export type FeatureErrorCode =
   | 'OP_FAILED'
   | 'CONSTRAINT_CONFLICT'
   | 'EXPRESSION_ERROR'
-  | 'BOOLEAN_EMPTY';
+  | 'BOOLEAN_EMPTY'
+  | 'COMPONENT_NOT_FOUND'
+  | 'COMPONENT_NOT_READY';

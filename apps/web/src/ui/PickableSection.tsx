@@ -28,7 +28,6 @@ export interface PickableRow {
  */
 export function PickableSection({
   title,
-  count,
   picking,
   onTogglePicking,
   pickLabel,
@@ -43,7 +42,6 @@ export function PickableSection({
   divided = true,
 }: {
   title: string;
-  count?: number;
   picking: boolean;
   onTogglePicking: () => void;
   pickLabel: string;
@@ -70,7 +68,6 @@ export function PickableSection({
   return (
     <PanelSection
       title={title}
-      count={count}
       divided={divided}
       // Inside a block the list is part of it, so it adds no inset of its own
       // and lines up with the rows above.

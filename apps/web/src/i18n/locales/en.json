@@ -125,8 +125,6 @@
     "visibility": "Visible",
     "createdBy": "Created by",
     "operationError": "Error",
-    "noSelection": "Select an operation, body, mesh or sketch to edit its properties.",
-    "rolledBack": "History is rolled back",
     "body": "Body",
     "meshes": "Meshes",
     "mesh": "Mesh",
@@ -158,8 +156,14 @@
     "metrics": "Metrics",
     "objects": "Objects",
     "model": "Model",
+    "object": "Object",
     "ringRadius": "Ring radius",
-    "tubeRadius": "Tube radius"
+    "tubeRadius": "Tube radius",
+    "parameters": "Parameters",
+    "parameterTitle": "Title",
+    "parameterType": "Type",
+    "parameterDefault": "Default",
+    "component": "Component"
   },
   "timeline": {
     "group": "Group",
@@ -299,7 +303,11 @@
     "FORMULA_LOAD_FAILED": "The formula engine could not start",
     "TO_BODY_MISSING": "The extrusion does not reach a body: pick a body or reverse the direction",
     "TO_BODY_EMPTY": "Nothing is left between the profile and the body: check the extent and the offset",
-    "BOOLEAN_EMPTY": "The operation leaves nothing: the bodies do not overlap the way this operation needs."
+    "BOOLEAN_EMPTY": "The operation leaves nothing: the bodies do not overlap the way this operation needs.",
+    "INVALID_COMPONENT": "The component is set up incorrectly",
+    "COMPONENT_IN_USE": "The component is used by an instance",
+    "COMPONENT_NOT_FOUND": "Component not found",
+    "COMPONENT_NOT_READY": "The component is not resolved yet"
   },
   "features": {
     "box": "Box",
@@ -318,7 +326,8 @@
     "thread": "Thread",
     "boolean": "Boolean",
     "array": "Array",
-    "transform": "Transform"
+    "transform": "Transform",
+    "component": "Component"
   },
   "primitive": {
     "coneHint": "A top radius of 0 makes a sharp cone.",
@@ -459,6 +468,8 @@
     "edge": "Edge {{index}}",
     "point": "Point {{index}}",
     "edit": "Edit sketch",
+    "cannotEdit": "The sketch cannot be edited",
+    "noRelatedGeometry": "No related geometry",
     "done": "Finish sketch",
     "toolSelect": "Select",
     "toolPoint": "Point",
@@ -806,10 +817,19 @@
     "defaultName": "Model",
     "add": "Add",
     "name": "Model name",
-    "rename": "Rename model",
-    "delete": "Delete model",
+    "rename": "Rename",
+    "delete": "Delete",
     "deleteTitle": "Delete model?",
-    "deleteText": "Model “{{name}}” and everything in it will be removed. You can undo this."
+    "deleteText": "Model “{{name}}” and everything in it will be removed. You can undo this.",
+    "componentDefaultName": "Component",
+    "convertToComponent": "Create component from model",
+    "convertToModel": "Convert to model",
+    "convertTitle": "Convert the component to a model?",
+    "convertText": "“{{name}}” becomes an ordinary model. The parameters and presets of the component will be removed.",
+    "convertConfirm": "Convert",
+    "usedBy": "Used by {{count}}",
+    "lastModel": "The only model in the project",
+    "component": "Component"
   },
   "array": {
     "bodies": "Bodies",
@@ -878,7 +898,6 @@
     "name": "Name",
     "value": "Value",
     "source": "Expression",
-    "empty": "Add variables and use them in parameters",
     "errors": {
       "SYNTAX": "Syntax error: {{message}}",
       "UNKNOWN_NAME": "Unknown name: {{name}}",
@@ -891,5 +910,31 @@
       "INVALID_NAME": "A name starts with a letter and contains letters, digits and _"
     },
     "loading": "Loading the formula engine…"
+  },
+  "components": {
+    "parameters": "Component parameters",
+    "addParameter": "Add parameter",
+    "presets": "Presets",
+    "addPreset": "Add preset",
+    "heading": "Components",
+    "code": "Code",
+    "bareNumber": "Number without unit",
+    "incompleteCode": "Not used until it has a code",
+    "deleteParameter": "Delete parameter",
+    "cannotInsertSelf": "Cannot insert into itself",
+    "hideDetails": "Collapse",
+    "defaultValues": "The component's own values",
+    "defaultPreset": "Default",
+    "add": "Add",
+    "deletePreset": "Delete preset",
+    "name": "Name",
+    "preset": "Preset",
+    "insertedSketchHint": "The sketch was inserted by a component instance: it is an object, not an operation — select it and project from it, but do not edit it.",
+    "codePlaceholder": "Code for formulas",
+    "defaultPlaceholder": "Default",
+    "description": "Description",
+    "unnamedParameter": "No code",
+    "parameterDetails": "Parameter",
+    "insertedSketch": "Inserted sketch"
   }
 }

@@ -138,7 +138,6 @@ export function SketchConstraints({ feature }: { feature: SketchFeature }) {
   return (
     <PanelSection
       title={t('sketch.constraints')}
-      count={feature.constraints.length}
       divided
       action={
         hasProblems || constraintErrors.size > 0 ? (
@@ -209,6 +208,10 @@ export function SketchConstraints({ feature }: { feature: SketchFeature }) {
                       label: t('sketch.selectRelatedGeometry'),
                       icon: <MousePointer2 size={14} />,
                       disabled: geometryIds.length === 0,
+                      hint:
+                        geometryIds.length === 0
+                          ? t('sketch.noRelatedGeometry')
+                          : undefined,
                       onSelect: () => setSketchSelection(geometryIds),
                     },
                     { id: 'constraint-separator', separator: true },

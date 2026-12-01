@@ -1,21 +1,36 @@
-import type { ExpressionDiagnostic, FormulaResponse } from '@icancad/formula';
+import type { ExpressionDiagnostic, FormulaResponse, VariableSource } from '@icancad/formula';
 import {
   activeModel,
   applyResolvedValues,
   collectFormulas,
+  componentFingerprint,
+  componentVariantKey,
   featureParameterSpecs,
+  instanceOverrides,
   normalizeParameter,
+  parameterSources,
+  projectComponents,
+  type Component,
+  type ComponentInstanceFeature,
   type Feature,
   type Model,
+  type Resolved,
   type ResolvedFeature,
   type ResolvedModel,
 } from '@icancad/model';
 import { useEffect, useMemo, useRef } from 'react';
 import { getFormulaEngine } from '../formula/client';
 import { useDocumentStore } from '../stores/documentStore';
-import { useFormulaStore, type FormulaResolution } from '../stores/formulaStore';
+import {
+  useFormulaStore,
+  type ComponentVariant,
+  type FormulaResolution,
+} from '../stores/formulaStore';
+import { useUiStore } from '../stores/uiStore';
 
 const DEBOUNCE_MS = 80;
+/** A resolved variant is reused while its component and values are the same. */
+const VARIANT_CACHE_LIMIT = 64;
 
 interface CachedResolution {
   valuesKey: string;
@@ -25,11 +40,33 @@ interface CachedResolution {
 /** Keeps feature identity while its formula values did not change. */
 const featureMemo = new WeakMap<Feature, CachedResolution>();
 
-function buildResolution(
-  model: Model,
-  inputKey: string,
-  response: FormulaResponse,
-): FormulaResolution {
+interface ResolvedPass {
+  model: ResolvedModel;
+  errors: Record<string, Record<string, ExpressionDiagnostic>>;
+  drivenSketches: Set<string>;
+  variableValues: Record<string, number | string>;
+  variableErrors: Record<string, ExpressionDiagnostic>;
+}
+
+function projectVariables(model: Pick<Model, 'variables'>): VariableSource[] {
+  return model.variables.map((variable) => ({
+    id: variable.id,
+    name: variable.name,
+    type: variable.type,
+    source: variable.source,
+    scope: 'model',
+  }));
+}
+
+function expressionsOf(model: Model) {
+  return model.features.flatMap((feature) => collectFormulas(feature, feature.id));
+}
+
+function emptyResponse(): FormulaResponse {
+  return { variables: [], results: [], engine: { python: '', pyodide: '' } };
+}
+
+function resolvedPass(model: Model, response: FormulaResponse): ResolvedPass {
   const variableValues: Record<string, number | string> = {};
   const variableErrors: Record<string, ExpressionDiagnostic> = {};
   for (const variable of response.variables) {
@@ -74,62 +111,201 @@ function buildResolution(
 
   return {
     model: { ...model, features: resolvedFeatures } as ResolvedModel,
-    inputKey,
-    variableValues,
-    variableErrors,
     errors,
     drivenSketches,
-    revision: (useFormulaStore.getState().resolution?.revision ?? 0) + 1,
+    variableValues,
+    variableErrors,
   };
 }
 
+/** Variants already resolved, keyed by the component and the values it was given. */
+const variantCache = new Map<string, ComponentVariant>();
+/** Project variables and parameters resolve into every variant. */
+let variantSharedKey = '';
+
+function instanceFeatures(model: ResolvedModel): Resolved<ComponentInstanceFeature>[] {
+  return model.features.filter(
+    (feature): feature is Resolved<ComponentInstanceFeature> => feature.type === 'component',
+  );
+}
+
+function overridesOf(feature: Resolved<ComponentInstanceFeature>): Record<string, number | string> {
+  return instanceOverrides(feature);
+}
+
+function variantCacheKey(
+  component: Component,
+  overrides: Readonly<Record<string, number | string>>,
+): string {
+  const values = Object.entries(overrides).sort(([left], [right]) => left.localeCompare(right));
+  return `${componentFingerprint(component)}|${JSON.stringify(values)}`;
+}
+
+async function evaluateVariant(
+  component: Component,
+  overrides: Readonly<Record<string, number | string>>,
+  projectVariablesSource: VariableSource[],
+): Promise<ComponentVariant> {
+  const shared = JSON.stringify(projectVariablesSource);
+  if (shared !== variantSharedKey) {
+    variantCache.clear();
+    variantSharedKey = shared;
+  }
+  const cacheKey = variantCacheKey(component, overrides);
+  const cached = variantCache.get(cacheKey);
+  if (cached) return cached;
+
+  const variables = [
+    ...projectVariablesSource,
+    ...parameterSources(component, overrides),
+    ...projectVariables(component),
+  ];
+  const expressions = expressionsOf(component);
+  const response =
+    variables.length === 0 && expressions.length === 0
+      ? emptyResponse()
+      : await getFormulaEngine().evaluate({ variables, expressions });
+  const pass = resolvedPass(component, response);
+  const variant: ComponentVariant = {
+    model: pass.model,
+    drivenSketches: [...pass.drivenSketches],
+    errorFeatureIds: Object.keys(pass.errors),
+  };
+  if (variantCache.size >= VARIANT_CACHE_LIMIT) variantCache.clear();
+  variantCache.set(cacheKey, variant);
+  return variant;
+}
+
 /**
- * Resolves the active model through the Python engine. The result is memoised
- * by the source text, and features whose values did not change keep their
- * identity so the rebuild cache keeps matching.
+ * Resolves every component the part uses, one variant per set of parameter
+ * values. A variant of one component may hold an instance of another, so the
+ * queue walks the resolved features instead of the document.
+ */
+async function collectVariants(
+  componentList: Component[],
+  root: ResolvedModel,
+  projectVariablesSource: VariableSource[],
+): Promise<Record<string, ComponentVariant>> {
+  const byId = new Map(componentList.map((component) => [component.id, component]));
+  const variants: Record<string, ComponentVariant> = {};
+  const queue = instanceFeatures(root);
+  const seen = new Set<string>();
+  while (queue.length > 0) {
+    const feature = queue.shift()!;
+    const component = byId.get(feature.componentId);
+    if (!component) continue;
+    const overrides = overridesOf(feature);
+    const key = componentVariantKey(component.id, overrides);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const variant = await evaluateVariant(component, overrides, projectVariablesSource);
+    variants[key] = variant;
+    queue.push(...instanceFeatures(variant.model));
+  }
+  return variants;
+}
+
+function componentSources(component: Model): boolean {
+  return (
+    (component.parameters ?? []).length > 0 ||
+    component.variables.length > 0 ||
+    component.features.some((feature) => collectFormulas(feature, feature.id).length > 0)
+  );
+}
+
+function usedComponentsCouldNeedEngine(project: Model[], active: Model): boolean {
+  // Before the variants are resolved the tree of components is unknown, so a
+  // project that has any component with sources waits for the engine. The
+  // engine loads once per session anyway.
+  return (
+    project.some((component) => component.type === 'component' && componentSources(component)) ||
+    (active.type === 'component' && componentSources(active))
+  );
+}
+
+/**
+ * Resolves the active super-object through the Python engine and every
+ * component it uses through the same engine. The result is memoised by the
+ * source text, and features whose values did not change keep their identity so
+ * the rebuild cache keeps matching.
  */
 export function useFormulaResolution(): void {
   const project = useDocumentStore((state) => state.project);
-  const model = activeModel(project);
+  const activeId = project.activeSuperObjectId;
+  const active = useMemo(
+    () =>
+      project.superObjects.find((superObject) => superObject.id === activeId) ??
+      activeModel(project),
+    [project, activeId],
+  );
   const status = useFormulaStore((state) => state.status);
+  const presetId = useUiStore((state) =>
+    active.type === 'component' ? (state.componentPresets[active.id] ?? null) : null,
+  );
+  const preset = useMemo(
+    () =>
+      active.type === 'component'
+        ? ((active.presets ?? []).find((candidate) => candidate.id === presetId) ?? null)
+        : null,
+    [active, presetId],
+  );
 
-  const variables = useMemo(
-    () => [
-      ...project.variables.map((variable) => ({
-        id: variable.id,
-        name: variable.name,
-        type: variable.type,
-        source: variable.source,
-        scope: 'project' as const,
-      })),
-      ...model.variables.map((variable) => ({
+  const variables = useMemo(() => {
+    const shared = project.variables.map((variable) => ({
+      id: variable.id,
+      name: variable.name,
+      type: variable.type,
+      source: variable.source,
+      scope: 'project' as const,
+    }));
+    if (active.type === 'component') {
+      return [
+        ...shared,
+        ...parameterSources(active, {}, preset),
+        ...active.variables.map((variable) => ({
+          id: variable.id,
+          name: variable.name,
+          type: variable.type,
+          source: variable.source,
+          scope: 'model' as const,
+        })),
+      ];
+    }
+    return [
+      ...shared,
+      ...active.variables.map((variable) => ({
         id: variable.id,
         name: variable.name,
         type: variable.type,
         source: variable.source,
         scope: 'model' as const,
       })),
-    ],
-    [project.variables, model.variables],
-  );
-
-  const expressions = useMemo(
-    () => model.features.flatMap((feature) => collectFormulas(feature, feature.id)),
-    [model.features],
+    ];
+  }, [project.variables, active, preset]);
+  const expressions = useMemo(() => expressionsOf(active), [active]);
+  const components = useMemo(() => projectComponents(project), [project.superObjects]);
+  const componentStamp = useMemo(
+    () => components.map((component) => componentFingerprint(component)).join('|'),
+    [components],
   );
 
   // The resolved model is the document with formulas replaced, so a literal
-  // edit has to reach it too: the key covers the model itself, not only the
-  // sources the engine evaluates. Folders are a view of the strip and never a
+  // edit has to reach it too: the key covers the part itself, the components it
+  // may use, and the preview preset. Folders are a view of the strip and never a
   // formula or build input (ADR 0032), so their membership and names are
   // dropped: grouping must not restart evaluation or the kernel.
   const inputKey = useMemo(
     () =>
       JSON.stringify(
-        { model: { ...model, groups: undefined }, variables, expressions },
+        {
+          part: { ...active, groups: undefined },
+          variables,
+          expressions,
+          componentStamp,
+        },
         (key, value) => (key === 'groupId' ? undefined : value),
       ),
-    [model, variables, expressions],
+    [active, variables, expressions, componentStamp],
   );
   // What the engine actually reads. Literal edits and sketch geometry change
   // the model but not this key, so their evaluation result is reused.
@@ -143,43 +319,78 @@ export function useFormulaResolution(): void {
     const store = useFormulaStore.getState();
     if (store.resolution?.inputKey === inputKey) return;
 
-    if (expressions.length === 0 && variables.length === 0) {
-      // Nothing to evaluate, but the rebuild reads this model: it has to follow
-      // every literal edit instead of staying at the document it started from.
-      // It writes at once: the rebuild compares the model it built against the
-      // input key and skips a repeat, so a later write would leave the scene on
-      // the previous document until something else changed. A drag does not
-      // land here — it writes a live copy, not the document (ADR 0053).
-      store.setResolution({
-        model: model as unknown as ResolvedModel,
-        inputKey,
-        variableValues: {},
-        variableErrors: {},
-        errors: {},
-        drivenSketches: new Set<string>(),
-        revision: (store.resolution?.revision ?? 0) + 1,
-      });
-      return;
-    }
-
-    if (status !== 'ready') return;
-    const cached = evaluated.current;
-    if (cached?.key === sourceKey) {
-      store.setResolution(buildResolution(model, inputKey, cached.response));
-      return;
-    }
+    const sources =
+      variables.length > 0 ||
+      expressions.length > 0 ||
+      usedComponentsCouldNeedEngine(components, active);
+    if (sources && status !== 'ready') return;
 
     let cancelled = false;
+    const publish = (response: FormulaResponse | null) => {
+      if (cancelled) return;
+      const pass = response
+        ? resolvedPass(active, response)
+        : resolvedPass(active, emptyResponse());
+      void (async () => {
+        let variants: Record<string, ComponentVariant>;
+        try {
+          variants = await collectVariants(
+            components,
+            pass.model,
+            project.variables.map((variable) => ({
+              id: variable.id,
+              name: variable.name,
+              type: variable.type,
+              source: variable.source,
+              scope: 'project' as const,
+            })),
+          );
+        } catch (error) {
+          if (!cancelled) {
+            useFormulaStore
+              .getState()
+              .setError(error instanceof Error ? error.message : String(error));
+          }
+          return;
+        }
+        if (cancelled) return;
+        const resolution: FormulaResolution = {
+          model: pass.model,
+          inputKey,
+          variableValues: pass.variableValues,
+          variableErrors: pass.variableErrors,
+          errors: pass.errors,
+          drivenSketches: pass.drivenSketches,
+          components: { stamp: componentStamp, variants },
+          revision: (useFormulaStore.getState().resolution?.revision ?? 0) + 1,
+        };
+        useFormulaStore.getState().setResolution(resolution);
+      })();
+    };
+
+    if (!sources) {
+      publish(null);
+      return;
+    }
+
+    const cached = evaluated.current;
+    if (cached?.key === sourceKey) {
+      publish(cached.response);
+      return;
+    }
+
+    let activeHandle = true;
     store.setPending(inputKey);
     const timer = setTimeout(() => {
       void (async () => {
         try {
           const response = await getFormulaEngine().evaluate({ variables, expressions });
+          activeHandle = false;
           if (cancelled) return;
           evaluated.current = { key: sourceKey, response };
-          useFormulaStore.getState().setResolution(buildResolution(model, inputKey, response));
+          publish(response);
         } catch (error) {
-          if (cancelled) return;
+          if (cancelled || !activeHandle) return;
           useFormulaStore
             .getState()
             .setError(error instanceof Error ? error.message : String(error));
@@ -191,5 +402,5 @@ export function useFormulaResolution(): void {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [inputKey, sourceKey, status, model, variables, expressions]);
+  }, [inputKey, sourceKey, status, active, variables, expressions, components, componentStamp]);
 }

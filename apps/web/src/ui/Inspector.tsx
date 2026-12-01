@@ -4,6 +4,7 @@ import { sketchTopology } from '@icancad/sketch';
 import {
   activeModel,
   bodiesInHistory,
+  componentById,
   defaultRevolve,
   featureBodyId,
   groupFeatureIds,
@@ -14,7 +15,6 @@ import {
   resolveBody,
   SKETCH_COLOR,
   sketchObjectId,
-  solidBodiesInHistory,
   timelineNodes,
   type Feature,
   type PrimitiveFeature,
@@ -35,6 +35,7 @@ import {
   ArrowLeftRight,
   ArrowLeftToLine,
   RefreshCw,
+  ArrowRight,
   ArrowRightFromLine,
   ArrowRightToLine,
   ArrowUp,
@@ -104,6 +105,10 @@ import { PickableSection, type PickableRow } from './PickableSection';
 import { ArraySection } from './ArraySection';
 import { ThreadSection } from './ThreadSection';
 import { ImportMeshSection } from './ImportMeshSection';
+import { instanceSketchObject } from '../component/instances';
+import { ComponentInstanceSection } from './ComponentInstanceSection';
+import { ComponentParametersSection } from './ComponentParametersSection';
+import { ComponentPresetsSection } from './ComponentPresetsSection';
 import { TransformSection } from './TransformSection';
 import { VariablesSection } from './VariablesSection';
 import {
@@ -219,6 +224,8 @@ function featureTypeLabel(t: (key: string) => string, feature: Feature): string 
       return t('features.array');
     case 'transform':
       return t('features.transform');
+    case 'component':
+      return t('features.component');
     default:
       return t('inspector.operation');
   }
@@ -402,7 +409,7 @@ function SketchComposition({ feature }: { feature: SketchFeature }) {
   });
 
   return (
-    <PanelSection title={t('sketch.composition')} count={feature.entities.length} divided>
+    <PanelSection title={t('sketch.composition')} divided>
       {feature.entities.length === 0 ? (
         <p className="hint">{t('sketch.empty')}</p>
       ) : (
@@ -574,15 +581,24 @@ function mergeBounds(parts: TessellationResult[]): TessellationResult {
   return { ...first, triangleCount, vertexCount, bbox: { min, max } };
 }
 
-export function Inspector() {
+const NO_SELECTION: never[] = [];
+
+export function Inspector({
+  scope = 'auto',
+}: { scope?: 'auto' | 'superObject' | 'selection' | 'project' } = {}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? 'en';
-  const selection = useDocumentStore((state) => state.selection);
+  const currentSelection = useDocumentStore((state) => state.selection);
+  // The panel of the super-object is about the object itself, not about what is
+  // selected in it: the same form is shown whether or not a row is picked.
+  const selection = scope === 'auto' || scope === 'selection' ? currentSelection : NO_SELECTION;
   const project = useLiveModel('feature');
+  const documentProject = useDocumentStore((state) => state.project);
   const projectName = useDocumentStore((state) => state.project.name);
   const projectUnits = useDocumentStore((state) => state.project.units);
   const apply = useDocumentStore((state) => state.apply);
   const renameProject = useDocumentStore((state) => state.renameProject);
+  const setActiveModel = useDocumentStore((state) => state.setActiveModel);
   const renameModel = (name: string) => {
     apply({ type: 'model/rename', modelId: project.id, name });
   };
@@ -705,6 +721,11 @@ export function Inspector() {
       )
     : undefined;
 
+  // An inserted sketch is an object of the model without a feature of its own.
+  const insertedSketch =
+    !sketchObject && selectedSketchId
+      ? instanceSketchObject(documentProject, project, selectedSketchId)
+      : undefined;
   const sketchGeometry = sketchObject ? sketchTopology(sketchObject.entities) : undefined;
   // The faces and edges of a sketch are listed in topology order, so a Shift
   // click selects the stretch between two of them.
@@ -767,8 +788,12 @@ export function Inspector() {
     : body
       ? featureErrors[body.createdBy]
       : undefined;
-  // Picking belongs to one operation: selecting anything else ends it.
+  // Picking belongs to one operation: selecting anything else ends it. The
+  // tabs of the model and of the project show no operation at all, so they must
+  // not judge a picker they cannot see: such a tab is on screen for a moment
+  // while the panel moves to the operation that was just created.
   useEffect(() => {
+    if (scope !== 'auto' && scope !== 'selection') return;
     if (picking && picking !== feature?.id) setPickingExtrude(null);
     if (pickingBodies && pickingBodies !== feature?.id) setPickingExtrudeBodies(null);
     if (
@@ -839,6 +864,7 @@ export function Inspector() {
     setPickingSketchPlane,
     setPickingRevolveAxis,
     setPickingToBody,
+    scope,
   ]);
 
   useEffect(() => {
@@ -1474,22 +1500,30 @@ export function Inspector() {
     )} × ${formatNumber(max[2]! - min[2]!, locale)} mm`;
   })();
 
+  // An instance is named after the component it holds: that name says what the
+  // panel is about, and the arrow beside it opens the component itself.
+  const instanceComponent =
+    feature?.type === 'component' ? componentById(documentProject, feature.componentId) : undefined;
   // The panel is the parameters of one object, so the header names what is
   // selected and carries the visibility toggle of that object.
   const headerTitle =
-    resolved.length > 1
-      ? `${t('inspector.selection')} · ${resolved.length}`
-      : sketchObject
-        ? t('inspector.sketch')
-        : selectedGroup
-          ? t('inspector.group')
-          : feature
-            ? featureTypeLabel((key) => t(key as never), feature)
-            : body
-              ? body.kind === 'mesh'
-                ? t('inspector.mesh')
-                : t('inspector.body')
-              : t('inspector.model');
+    scope === 'project'
+      ? t('inspector.project')
+      : resolved.length > 1
+        ? `${t('inspector.selection')} · ${resolved.length}`
+        : sketchObject || insertedSketch
+          ? t('inspector.sketch')
+          : selectedGroup
+            ? t('inspector.group')
+            : feature
+              ? (instanceComponent?.name ?? featureTypeLabel((key) => t(key as never), feature))
+              : body
+                ? body.kind === 'mesh'
+                  ? t('inspector.mesh')
+                  : t('inspector.body')
+                : project.type === 'component'
+                  ? t('model.component')
+                  : t('inspector.model');
   const visibility = sketchObject
     ? {
         visible: objectVisible(project, sketchObjectId(sketchObject.id)),
@@ -1509,33 +1543,58 @@ export function Inspector() {
       : undefined;
   return (
     <div className="panel" data-testid="inspector">
-      <header className="panel-header">
-        <span>{headerTitle}</span>
-        {sketchToEdit && (
-          <IconButton
-            label={t('sketch.edit')}
-            tooltip={t('sketch.edit')}
-            className="tiny"
-            onClick={() => setActiveSketch(sketchToEdit.id)}
-          >
-            <Pencil size={13} />
-          </IconButton>
-        )}
-        {visibility && (
-          <IconButton
-            label={visibility.visible ? t('tree.hide') : t('tree.show')}
-            className="tiny"
-            onClick={visibility.toggle}
-          >
-            {visibility.visible ? <Eye size={13} /> : <EyeOff size={13} />}
-          </IconButton>
-        )}
-      </header>
+      {/* The tabs above already name the model and the project, so only a picked
+          subject needs its header: it carries the way into a sketch and the
+          visibility of the object. */}
+      {scope !== 'auto' && scope !== 'selection' ? null : (
+        <header className="panel-header">
+          <span>{headerTitle}</span>
+          {instanceComponent && (
+            <IconButton
+              label={t('model.component')}
+              tooltip={t('model.component')}
+              className="tiny"
+              onClick={() => setActiveModel(instanceComponent.id)}
+            >
+              <ArrowRight size={13} />
+            </IconButton>
+          )}
+          {sketchToEdit && (
+            <IconButton
+              label={t('sketch.edit')}
+              tooltip={t('sketch.edit')}
+              className="tiny"
+              onClick={() => setActiveSketch(sketchToEdit.id)}
+            >
+              <Pencil size={13} />
+            </IconButton>
+          )}
+          {visibility && (
+            <IconButton
+              label={visibility.visible ? t('tree.hide') : t('tree.show')}
+              className="tiny"
+              onClick={visibility.toggle}
+            >
+              {visibility.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+            </IconButton>
+          )}
+        </header>
+      )}
 
       <div className="panel-body">
-        {resolved.length > 0 ? (
+        {scope === 'project' ? (
           <>
-            <PanelSection title={t('inspector.objects')} count={resolved.length} divided>
+            <div className="inspector-field">
+              <TextField label={t('inspector.name')} value={projectName} onCommit={renameProject} />
+            </div>
+            <PanelSection title={t('inspector.properties')} divided>
+              <StatRow label={t('inspector.units')} value={projectUnits} />
+            </PanelSection>
+            <VariablesSection />
+          </>
+        ) : resolved.length > 0 ? (
+          <>
+            <PanelSection title={t('inspector.objects')} divided>
               <div className="selection-list">
                 {resolved.map((item) => (
                   <div key={item.key} className="selection-item">
@@ -1573,6 +1632,10 @@ export function Inspector() {
               <StatRow label={t('inspector.bounds')} value={multiBounds} />
             </PanelSection>
           </>
+        ) : insertedSketch ? (
+          <PanelSection title={t('components.insertedSketch')}>
+            <p className="panel-hint">{t('components.insertedSketchHint')}</p>
+          </PanelSection>
         ) : sketchObject && sketchGeometry ? (
           <>
             <PanelSection title={t('inspector.display')}>
@@ -1587,12 +1650,7 @@ export function Inspector() {
             </PanelSection>
 
             {sketchGeometry.faces.length > 0 && (
-              <PanelSection
-                title={t('inspector.faces')}
-                count={sketchGeometry.faces.length}
-                icon={<Hexagon size={13} />}
-                divided
-              >
+              <PanelSection title={t('inspector.faces')} icon={<Hexagon size={13} />} divided>
                 <div className="selection-list">
                   {sketchGeometry.faces.map((face, index) => {
                     const faceKey = `${sketchObject.id}#${face.id}`;
@@ -1616,12 +1674,7 @@ export function Inspector() {
               </PanelSection>
             )}
 
-            <PanelSection
-              title={t('inspector.edges')}
-              count={sketchGeometry.edges.length}
-              icon={<Spline size={13} />}
-              divided
-            >
+            <PanelSection title={t('inspector.edges')} icon={<Spline size={13} />} divided>
               {sketchGeometry.edges.length === 0 ? (
                 <p className="hint">{t('sketch.noGeometry')}</p>
               ) : (
@@ -1649,12 +1702,7 @@ export function Inspector() {
             </PanelSection>
 
             {sketchGeometry.points.length > 0 && (
-              <PanelSection
-                title={t('inspector.points')}
-                count={sketchGeometry.points.length}
-                icon={<PointIcon size={13} />}
-                divided
-              >
+              <PanelSection title={t('inspector.points')} icon={<PointIcon size={13} />} divided>
                 <div className="selection-list">
                   {sketchGeometry.points.map((point, index) => (
                     <div key={point.id} className="selection-item">
@@ -1687,7 +1735,7 @@ export function Inspector() {
                 onCommit={(name) => renameGroup(selectedGroup.id, name)}
               />
             </div>
-            <PanelSection title={t('inspector.groupContents')} count={groupContents.length} divided>
+            <PanelSection title={t('inspector.groupContents')} divided>
               <div className="selection-list">
                 {groupContents.map((node) => (
                   <button
@@ -2209,7 +2257,6 @@ export function Inspector() {
                 {feature.op !== 'new' && (
                   <PickableSection
                     title={t('extrude.bodies')}
-                    count={feature.bodyIds.length > 0 ? feature.bodyIds.length : undefined}
                     picking={pickingBodies === feature.id}
                     onTogglePicking={() =>
                       setPickingExtrudeBodies(pickingBodies === feature.id ? null : feature.id)
@@ -2255,7 +2302,6 @@ export function Inspector() {
 
                 <PickableSection
                   title={t('extrude.objects')}
-                  count={extrudeObjects.length}
                   picking={picking === feature.id}
                   onTogglePicking={() =>
                     setPickingExtrude(picking === feature.id ? null : feature.id)
@@ -2274,6 +2320,15 @@ export function Inspector() {
             {feature.type === 'array' && <ArraySection feature={feature} />}
             {feature.type === 'thread' && <ThreadSection feature={feature} />}
             {feature.type === 'transform' && <TransformSection feature={feature} />}
+            {feature.type === 'component' &&
+              (() => {
+                const component = componentById(documentProject, feature.componentId);
+                return component ? (
+                  <ComponentInstanceSection feature={feature} component={component} />
+                ) : (
+                  <FormError message={t('errors.COMPONENT_NOT_FOUND')} />
+                );
+              })()}
 
             {treatmentFeature && (
               <>
@@ -2321,7 +2376,6 @@ export function Inspector() {
 
                 <PickableSection
                   title={t('edgeTreatment.targets')}
-                  count={treatmentRows.length}
                   picking={pickingEdges === treatmentFeature.id}
                   onTogglePicking={() =>
                     setPickingEdges(
@@ -2392,7 +2446,6 @@ export function Inspector() {
 
                 <PickableSection
                   title={t('shell.targets')}
-                  count={shellBodyRows.length}
                   picking={pickingShellBodies === shellFeature.id}
                   onTogglePicking={() =>
                     setPickingShellBodies(
@@ -2409,7 +2462,6 @@ export function Inspector() {
 
                 <PickableSection
                   title={t('shell.openFaces')}
-                  count={shellFaceRows.length}
                   picking={pickingShellFaces === shellFeature.id}
                   onTogglePicking={() =>
                     setPickingShellFaces(
@@ -2451,7 +2503,6 @@ export function Inspector() {
 
                 <PickableSection
                   title={t('boolean.bodies')}
-                  count={booleanBodyRows.length}
                   picking={pickingBooleanBodies === booleanFeature.id}
                   onTogglePicking={() =>
                     setPickingBooleanBodies(
@@ -2475,7 +2526,6 @@ export function Inspector() {
 
                 <PickableSection
                   title={t('boolean.tools')}
-                  count={booleanToolRows.length}
                   picking={pickingBooleanTools === booleanFeature.id}
                   onTogglePicking={() =>
                     setPickingBooleanTools(
@@ -2501,7 +2551,7 @@ export function Inspector() {
 
             {isPrimitive(feature) && (
               <>
-                <PanelSection title={t('inspector.position')}>
+                <PanelSection title={t('inspector.position')} titleAs="label">
                   <div className="dimension-row">
                     {(['X', 'Y', 'Z'] as const).map((axis, index) => (
                       <ParamField
@@ -2524,7 +2574,7 @@ export function Inspector() {
                     ))}
                   </div>
                 </PanelSection>
-                <PanelSection title={t('inspector.size')}>
+                <PanelSection title={t('inspector.size')} titleAs="label">
                   {primitiveSizeFields(feature)}
                 </PanelSection>
               </>
@@ -2567,32 +2617,13 @@ export function Inspector() {
             <div className="inspector-field">
               <TextField label={t('inspector.name')} value={project.name} onCommit={renameModel} />
             </div>
-            <PanelSection title={t('inspector.properties')} divided>
-              <StatRow label={t('inspector.features')} value={project.features.length} />
-              <StatRow
-                label={t('inspector.bodies')}
-                value={solidBodiesInHistory(project, consumedBodies).length}
-              />
-              <StatRow
-                label={t('inspector.meshes')}
-                value={
-                  bodiesInHistory(project, consumedBodies).filter((body) => body.kind === 'mesh')
-                    .length
-                }
-              />
-              {project.historyEnd && <p className="hint">{t('inspector.rolledBack')}</p>}
-            </PanelSection>
+            {project.type === 'component' && (
+              <>
+                <ComponentParametersSection component={project} />
+                <ComponentPresetsSection component={project} />
+              </>
+            )}
             <VariablesSection modelId={project.id} />
-            <header className="panel-header panel-context-header">
-              <span>{t('inspector.project')}</span>
-            </header>
-            <div className="inspector-field">
-              <TextField label={t('inspector.name')} value={projectName} onCommit={renameProject} />
-            </div>
-            <PanelSection title={t('inspector.properties')} divided>
-              <StatRow label={t('inspector.units')} value={projectUnits} />
-            </PanelSection>
-            <VariablesSection />
           </>
         )}
 

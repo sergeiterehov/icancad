@@ -45,12 +45,21 @@ export interface ToastMessage {
   action?: ToastAction;
 }
 
+/** The settings surfaces the right panel can show. */
+export type RightPanelTab = 'superObject' | 'selection' | 'sections' | 'project';
+
 export interface ProjectDeleteRequest {
   id: string;
   name: string;
 }
 
 export interface ModelDeleteRequest {
+  id: string;
+  name: string;
+}
+
+/** A component about to lose its form; the dialog names it before it goes. */
+export interface ComponentConvertRequest {
   id: string;
   name: string;
 }
@@ -66,6 +75,20 @@ interface UiState {
   deleteRequest: DeleteRequest | null;
   projectDeleteRequest: ProjectDeleteRequest | null;
   modelDeleteRequest: ModelDeleteRequest | null;
+  componentConvertRequest: ComponentConvertRequest | null;
+  /**
+   * The width of each side dock, dragged by its inner edge. It is the user's
+   * room for a form, so it outlives the session.
+   */
+  dockWidths: Record<'left' | 'right', number>;
+  setDockWidth: (side: 'left' | 'right', width: number) => void;
+  /**
+   * Which settings tab the right panel shows, by super-object. A tab that no
+   * longer exists — the selection is gone, sections are off — falls back to the
+   * super-object itself.
+   */
+  rightPanelTabs: Record<string, RightPanelTab>;
+  setRightPanelTab: (superObjectId: string, tab: RightPanelTab) => void;
   /** Panels a side of the workspace shows; an open one stays until it is closed. */
   leftDockOpen: boolean;
   rightDockOpen: boolean;
@@ -103,7 +126,14 @@ interface UiState {
    * double click the user has to remember.
    */
   renamingObjectId: string | null;
+  /**
+   * Preview preset chosen in the component editor, by component id. It is the
+   * view of one author debugging a form, not a property of the document, so it
+   * is neither saved nor an undo step.
+   */
+  componentPresets: Record<string, string | null>;
   setRenamingObjectId: (id: string | null) => void;
+  setComponentPreset: (componentId: string, presetId: string | null) => void;
   /**
    * A panel asked to show itself and step back again once the pointer proves to
    * be elsewhere: the same look a hover gives it, without waiting for a hover.
@@ -122,6 +152,8 @@ interface UiState {
   cancelProjectDelete: () => void;
   requestModelDelete: (request: ModelDeleteRequest) => void;
   cancelModelDelete: () => void;
+  requestComponentConvert: (request: ComponentConvertRequest) => void;
+  cancelComponentConvert: () => void;
   /** Operation waiting for faces to be picked in the 3D view. */
   pickingExtrude: string | null;
   /** Operation waiting for target bodies to be picked in the 3D view. */
@@ -158,15 +190,16 @@ interface UiState {
   pickingArrayPath: ArrayDirectionPicker | null;
   /** Face pick started from the sketch tool: open the editor after a pick. */
   sketchPlanePickThenEdit: string | null;
-  sectionEnabled: boolean;
+  /** Sections are a view of one super-object, so each keeps its own switch. */
+  sectionEnabledByModel: Record<string, boolean>;
   /**
    * Whether section planes show their handles in the view. A session setting:
    * switching sections off and on keeps it, and the first plane after none at
    * all brings the handles back.
    */
-  sectionHandlesVisible: boolean;
-  setSectionHandlesVisible: (visible: boolean) => void;
-  sketchSectionEnabled: boolean;
+  sectionHandlesVisibleByModel: Record<string, boolean>;
+  setSectionHandlesVisible: (modelId: string, visible: boolean) => void;
+  sketchSectionEnabledByModel: Record<string, boolean>;
   activeSketchId: string | null;
   /** False while the rebuild for the sketch's timeline position is running. */
   activeSketchReady: boolean;
@@ -220,8 +253,8 @@ interface UiState {
     action?: ToastAction,
   ) => void;
   dismissToast: () => void;
-  setSectionEnabled: (enabled: boolean) => void;
-  setSketchSectionEnabled: (enabled: boolean) => void;
+  setSectionEnabled: (modelId: string, enabled: boolean) => void;
+  setSketchSectionEnabled: (modelId: string, enabled: boolean) => void;
   setActiveSketch: (sketchId: string | null) => void;
   setActiveSketchReady: (ready: boolean) => void;
   setSketchSelection: (ids: string[]) => void;
@@ -241,7 +274,7 @@ interface UiState {
  * Every picker of the app. Opening one closes the others, so a click in the 3D
  * view can never feed two operations at once.
  */
-const PICKER_KEYS = [
+export const PICKER_KEYS = [
   'pickingExtrude',
   'pickingExtrudeBodies',
   'pickingEdges',
@@ -274,11 +307,18 @@ function onlyPicker<K extends PickerKey>(key: K, value: UiState[K]): Partial<UiS
 
 let toastSequence = 0;
 
-const SECTION_ENABLED_KEY = 'icancad.sectionEnabled';
+const SECTION_ENABLED_KEY = 'icancad.sectionEnabledByModel';
+const SECTION_HANDLES_KEY = 'icancad.sectionHandlesByModel';
+const SKETCH_SECTION_KEY = 'icancad.sketchSectionByModel';
 const SKETCH_MAGNET_KEY = 'icancad.sketchMagnet';
 const COMPACT_PANELS_KEY = 'icancad.compactPanels';
 const PINNED_PANELS_KEY = 'icancad.pinnedPanels';
 const CAMERA_SCHEME_KEY = 'icancad.cameraScheme';
+const DOCK_WIDTH_KEY = 'icancad.dockWidths';
+/** The width a side dock starts with, before the user drags its edge. */
+export const DEFAULT_DOCK_WIDTH: Record<'left' | 'right', number> = { left: 300, right: 312 };
+export const MIN_DOCK_WIDTH = 240;
+export const MAX_DOCK_WIDTH = 560;
 const INPUT_PREFERENCE_KEY = 'icancad.input';
 const ORBIT_STYLE_KEY = 'icancad.orbit';
 const VIEW_ELEMENTS_KEY = 'icancad.viewElements';
@@ -321,14 +361,45 @@ function loadPinnedPanels(): boolean {
   return false;
 }
 
-function loadSectionEnabled(): boolean {
+function loadSectionMap(key: string): Record<string, boolean> {
   try {
-    const stored = localStorage.getItem(SECTION_ENABLED_KEY);
-    if (stored !== null) return stored === 'true';
+    const stored: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+    const result: Record<string, boolean> = {};
+    for (const [modelId, value] of Object.entries(stored as Record<string, unknown>)) {
+      if (typeof value === 'boolean') result[modelId] = value;
+    }
+    return result;
   } catch {
-    // localStorage can be unavailable in private mode.
+    // localStorage can be unavailable in private mode; an empty map is the
+    // defaults for every model.
+    return {};
   }
-  return true;
+}
+
+function saveSectionMap(key: string, value: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function loadDockWidths(): Record<'left' | 'right', number> {
+  const fallback = { ...DEFAULT_DOCK_WIDTH };
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(DOCK_WIDTH_KEY) ?? 'null');
+    if (!stored || typeof stored !== 'object') return fallback;
+    const source = stored as Record<string, unknown>;
+    const width = (side: 'left' | 'right') => {
+      const value = source[side];
+      if (typeof value !== 'number' || !Number.isFinite(value)) return fallback[side];
+      return Math.min(MAX_DOCK_WIDTH, Math.max(MIN_DOCK_WIDTH, Math.round(value)));
+    };
+    return { left: width('left'), right: width('right') };
+  } catch {
+    return fallback;
+  }
 }
 
 function loadCameraScheme(): CameraSchemeId {
@@ -369,6 +440,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   deleteRequest: null,
   projectDeleteRequest: null,
   modelDeleteRequest: null,
+  componentConvertRequest: null,
+  dockWidths: loadDockWidths(),
+  rightPanelTabs: {},
   leftDockOpen: !NARROW_LAYOUT,
   rightDockOpen: !NARROW_LAYOUT,
   leftDockShown: !NARROW_LAYOUT || INITIAL_PINNED_PANELS,
@@ -415,6 +489,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     }),
   modelListExpanded: false,
   renamingObjectId: null,
+  componentPresets: {},
   dockPeek: null,
   setLeftDockOpen: (leftDockOpen) => set({ leftDockOpen }),
   setRightDockOpen: (rightDockOpen) => set({ rightDockOpen }),
@@ -440,12 +515,31 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   setModelListExpanded: (modelListExpanded) => set({ modelListExpanded }),
   setRenamingObjectId: (renamingObjectId) => set({ renamingObjectId }),
-  peekDock: (side) =>
-    set((state) => ({ dockPeek: { side, id: (state.dockPeek?.id ?? 0) + 1 } })),
+  setComponentPreset: (componentId, presetId) =>
+    set((state) => ({
+      componentPresets: { ...state.componentPresets, [componentId]: presetId },
+    })),
+  peekDock: (side) => set((state) => ({ dockPeek: { side, id: (state.dockPeek?.id ?? 0) + 1 } })),
   requestProjectDelete: (projectDeleteRequest) => set({ projectDeleteRequest }),
   cancelProjectDelete: () => set({ projectDeleteRequest: null }),
+  setDockWidth: (side, width) =>
+    set((state) => {
+      const next = Math.min(MAX_DOCK_WIDTH, Math.max(MIN_DOCK_WIDTH, Math.round(width)));
+      if (next === state.dockWidths[side]) return state;
+      const dockWidths = { ...state.dockWidths, [side]: next };
+      try {
+        localStorage.setItem(DOCK_WIDTH_KEY, JSON.stringify(dockWidths));
+      } catch {
+        // A width that cannot be stored still applies to this session.
+      }
+      return { dockWidths };
+    }),
+  setRightPanelTab: (superObjectId, tab) =>
+    set((state) => ({ rightPanelTabs: { ...state.rightPanelTabs, [superObjectId]: tab } })),
   requestModelDelete: (modelDeleteRequest) => set({ modelDeleteRequest }),
   cancelModelDelete: () => set({ modelDeleteRequest: null }),
+  requestComponentConvert: (componentConvertRequest) => set({ componentConvertRequest }),
+  cancelComponentConvert: () => set({ componentConvertRequest: null }),
   pickingExtrude: null,
   pickingExtrudeBodies: null,
   pickingEdges: null,
@@ -464,9 +558,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   pickingArrayFace: null,
   pickingArrayPath: null,
   sketchPlanePickThenEdit: null,
-  sectionEnabled: loadSectionEnabled(),
-  sectionHandlesVisible: true,
-  sketchSectionEnabled: true,
+  sectionEnabledByModel: loadSectionMap(SECTION_ENABLED_KEY),
+  sectionHandlesVisibleByModel: loadSectionMap(SECTION_HANDLES_KEY),
+  sketchSectionEnabledByModel: loadSectionMap(SKETCH_SECTION_KEY),
   activeSketchId: null,
   activeSketchReady: true,
   sketchSelectionIds: [],
@@ -614,23 +708,40 @@ export const useUiStore = create<UiState>((set, get) => ({
       sketchAutoHighlightIds: [],
       sketchHoverIds: [],
     })),
-  setSectionEnabled: (sectionEnabled) => {
-    try {
-      localStorage.setItem(SECTION_ENABLED_KEY, String(sectionEnabled));
-    } catch {
-      // Ignore storage failures.
-    }
-    set((state) => ({
-      sectionEnabled,
-      pickingSectionFace: sectionEnabled ? state.pickingSectionFace : null,
-      // Turning sections on shows the sketch plane by default.
-      sketchSectionEnabled: sectionEnabled ? true : state.sketchSectionEnabled,
-      // The sections live in the inspector, so turning them on brings it out
-      // the way a hover would, and it steps back on its own afterwards.
-      ...(sectionEnabled ? { rightDockOpen: true } : {}),
-    }));
+  setSectionEnabled: (modelId, sectionEnabled) => {
+    set((state) => {
+      const sectionEnabledByModel = { ...state.sectionEnabledByModel, [modelId]: sectionEnabled };
+      saveSectionMap(SECTION_ENABLED_KEY, sectionEnabledByModel);
+      return {
+        sectionEnabledByModel,
+        pickingSectionFace: sectionEnabled ? state.pickingSectionFace : null,
+        // Turning sections on shows the sketch plane by default.
+        sketchSectionEnabledByModel: sectionEnabled
+          ? { ...state.sketchSectionEnabledByModel, [modelId]: true }
+          : state.sketchSectionEnabledByModel,
+        // Turning sections on brings the panel out the way a hover would: their
+        // switch is the first thing to reach for on the way in.
+        ...(sectionEnabled ? { rightDockOpen: true } : {}),
+      };
+    });
     if (sectionEnabled) get().peekDock('right');
   },
-  setSectionHandlesVisible: (sectionHandlesVisible) => set({ sectionHandlesVisible }),
-  setSketchSectionEnabled: (sketchSectionEnabled) => set({ sketchSectionEnabled }),
+  setSectionHandlesVisible: (modelId, visible) =>
+    set((state) => {
+      const sectionHandlesVisibleByModel = {
+        ...state.sectionHandlesVisibleByModel,
+        [modelId]: visible,
+      };
+      saveSectionMap(SECTION_HANDLES_KEY, sectionHandlesVisibleByModel);
+      return { sectionHandlesVisibleByModel };
+    }),
+  setSketchSectionEnabled: (modelId, sketchSectionEnabled) =>
+    set((state) => {
+      const sketchSectionEnabledByModel = {
+        ...state.sketchSectionEnabledByModel,
+        [modelId]: sketchSectionEnabled,
+      };
+      saveSectionMap(SKETCH_SECTION_KEY, sketchSectionEnabledByModel);
+      return { sketchSectionEnabledByModel };
+    }),
 }));

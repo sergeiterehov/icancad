@@ -1,10 +1,21 @@
+import { componentIssues, componentUsage } from './components';
 import { groupFeatureIds, groupPath, groupRanges, pruneEmptyGroups } from './groups';
 import { historyErrors, type HistoryIssue } from './history';
-import { activeModel, touch, updateActiveModel } from './project';
+import {
+  activeModel,
+  createComponentInstance,
+  createModel,
+  nextModelName,
+  touch,
+  updateActiveModel,
+} from './project';
 import { variableNameProblem, variableSourceProblem } from './variables';
 import {
   HISTORY_START,
   type BodyRef,
+  type Component,
+  type ComponentParameter,
+  type ComponentPreset,
   type Feature,
   type FeatureGroup,
   type Model,
@@ -64,7 +75,23 @@ export type ProjectCommand =
   | { type: 'variable/remove'; variableId: string }
   | { type: 'model-variable/add'; modelId: string; variable: Variable }
   | { type: 'model-variable/replace'; modelId: string; variable: Variable }
-  | { type: 'model-variable/remove'; modelId: string; variableId: string };
+  | { type: 'model-variable/remove'; modelId: string; variableId: string }
+  /** Turns a model into a component and leaves an instance of it in a new model. */
+  | {
+      type: 'component/convert-model';
+      modelId: string;
+      /** Name of the new model; the component takes the old one with a prefix. */
+      modelName: string;
+      componentName: string;
+    }
+  /** Turns a component back into a plain model; its form is dropped. */
+  | { type: 'component/convert-to-model'; componentId: string }
+  | { type: 'component/parameter/add'; componentId: string; parameter: ComponentParameter }
+  | { type: 'component/parameter/replace'; componentId: string; parameter: ComponentParameter }
+  | { type: 'component/parameter/remove'; componentId: string; parameterId: string }
+  | { type: 'component/preset/add'; componentId: string; preset: ComponentPreset }
+  | { type: 'component/preset/replace'; componentId: string; preset: ComponentPreset }
+  | { type: 'component/preset/remove'; componentId: string; presetId: string };
 
 export type Command = ModelCommand | ProjectCommand;
 
@@ -78,6 +105,8 @@ export type CommandErrorCode =
   | 'INVALID_INDEX'
   | 'INVALID_VALUE'
   | 'INVALID_HISTORY'
+  | 'INVALID_COMPONENT'
+  | 'COMPONENT_IN_USE'
   | 'LAST_MODEL';
 
 export class CommandError extends Error {
@@ -478,6 +507,39 @@ function findSuperObject(project: Project, modelId: string): SuperObject {
   return found;
 }
 
+function findComponent(project: Project, componentId: string): Component {
+  const found = findSuperObject(project, componentId);
+  if (found.type !== 'component') {
+    throw new CommandError('INVALID_COMPONENT', `Not a component: ${componentId}`);
+  }
+  return found as Component;
+}
+
+/** Drops one parameter from a preset, so a removed parameter leaves no trace. */
+function withoutParameter(preset: ComponentPreset, parameterId: string): ComponentPreset {
+  if (!(parameterId in preset.values)) return preset;
+  const { [parameterId]: _removed, ...values } = preset.values;
+  return { ...preset, values };
+}
+
+/** Drops an override from every instance of the project, nested ones included. */
+function withoutInstanceParameter(project: Project, parameterId: string): Project {
+  return {
+    ...project,
+    superObjects: project.superObjects.map((model) => {
+      let changed = false;
+      const features = model.features.map((feature) => {
+        if (feature.type !== 'component' || !feature.parameters) return feature;
+        if (!(parameterId in feature.parameters)) return feature;
+        const { [parameterId]: _removed, ...parameters } = feature.parameters;
+        changed = true;
+        return { ...feature, parameters };
+      });
+      return changed ? { ...model, features } : model;
+    }),
+  };
+}
+
 function allVariables(project: Project): Variable[] {
   return [
     ...project.variables,
@@ -651,6 +713,175 @@ function applyProjectCommand(project: Project, command: ProjectCommand): Project
         ),
       };
     }
+    case 'component/convert-model': {
+      const index = project.superObjects.findIndex(
+        (superObject) => superObject.id === command.modelId,
+      );
+      const model = project.superObjects[index];
+      if (!model) {
+        throw new CommandError('UNKNOWN_MODEL', `Unknown model: ${command.modelId}`);
+      }
+      if (model.type === 'component') {
+        throw new CommandError('INVALID_COMPONENT', 'The model is already a component');
+      }
+      const componentName = checkModelName(project, command.componentName, model.id);
+      const component: SuperObject = {
+        ...model,
+        type: 'component',
+        name: componentName,
+        parameters: [],
+        presets: [],
+      };
+      const superObjects = project.superObjects.map((superObject) =>
+        superObject.id === model.id ? component : superObject,
+      );
+      const instanceModel = createModel(
+        nextModelName({ ...project, superObjects }, command.modelName),
+      );
+      const instance = createComponentInstance(component.id, component.name);
+      const modelWithInstance: SuperObject = {
+        ...instanceModel,
+        features: [instance],
+        historyEnd: null,
+      };
+      return {
+        ...project,
+        superObjects: [...superObjects, modelWithInstance],
+        activeSuperObjectId: modelWithInstance.id,
+      };
+    }
+    case 'component/convert-to-model': {
+      const index = project.superObjects.findIndex(
+        (superObject) => superObject.id === command.componentId,
+      );
+      const component = project.superObjects[index];
+      if (!component) {
+        throw new CommandError('UNKNOWN_MODEL', `Unknown model: ${command.componentId}`);
+      }
+      if (component.type !== 'component') {
+        throw new CommandError('INVALID_COMPONENT', 'Not a component');
+      }
+      if (componentUsage(project, component.id).length > 0) {
+        throw new CommandError(
+          'COMPONENT_IN_USE',
+          `The component is used by an instance: ${component.name}`,
+        );
+      }
+      return {
+        ...project,
+        superObjects: project.superObjects.map((superObject) => {
+          if (superObject.id !== component.id) return superObject;
+          // A model has no form: the parameters and presets go with the type.
+          const { parameters: _parameters, presets: _presets, ...plain } = superObject;
+          return { ...plain, type: 'model' };
+        }),
+      };
+    }
+    case 'component/parameter/add': {
+      const component = findComponent(project, command.componentId);
+      if (component.parameters.some((parameter) => parameter.id === command.parameter.id)) {
+        throw new CommandError('DUPLICATE_ID', `Duplicate parameter id: ${command.parameter.id}`);
+      }
+      return {
+        ...project,
+        superObjects: project.superObjects.map((superObject) =>
+          superObject.id === component.id
+            ? { ...superObject, parameters: [...component.parameters, command.parameter] }
+            : superObject,
+        ),
+      };
+    }
+    case 'component/parameter/replace': {
+      const component = findComponent(project, command.componentId);
+      if (!component.parameters.some((parameter) => parameter.id === command.parameter.id)) {
+        throw new CommandError('UNKNOWN_VARIABLE', `Unknown parameter: ${command.parameter.id}`);
+      }
+      return {
+        ...project,
+        superObjects: project.superObjects.map((superObject) =>
+          superObject.id === component.id
+            ? {
+                ...superObject,
+                parameters: component.parameters.map((parameter) =>
+                  parameter.id === command.parameter.id ? command.parameter : parameter,
+                ),
+              }
+            : superObject,
+        ),
+      };
+    }
+    case 'component/parameter/remove': {
+      const component = findComponent(project, command.componentId);
+      if (!component.parameters.some((parameter) => parameter.id === command.parameterId)) {
+        throw new CommandError('UNKNOWN_VARIABLE', `Unknown parameter: ${command.parameterId}`);
+      }
+      const cleaned = withoutInstanceParameter(project, command.parameterId);
+      return {
+        ...cleaned,
+        superObjects: cleaned.superObjects.map((superObject) =>
+          superObject.id === component.id
+            ? {
+                ...superObject,
+                parameters: component.parameters.filter(
+                  (parameter) => parameter.id !== command.parameterId,
+                ),
+                presets: (component.presets ?? []).map((preset) =>
+                  withoutParameter(preset, command.parameterId),
+                ),
+              }
+            : superObject,
+        ),
+      };
+    }
+    case 'component/preset/add': {
+      const component = findComponent(project, command.componentId);
+      if ((component.presets ?? []).some((preset) => preset.id === command.preset.id)) {
+        throw new CommandError('DUPLICATE_ID', `Duplicate preset id: ${command.preset.id}`);
+      }
+      return {
+        ...project,
+        superObjects: project.superObjects.map((superObject) =>
+          superObject.id === component.id
+            ? { ...superObject, presets: [...(component.presets ?? []), command.preset] }
+            : superObject,
+        ),
+      };
+    }
+    case 'component/preset/replace': {
+      const component = findComponent(project, command.componentId);
+      if (!(component.presets ?? []).some((preset) => preset.id === command.preset.id)) {
+        throw new CommandError('UNKNOWN_VARIABLE', `Unknown preset: ${command.preset.id}`);
+      }
+      return {
+        ...project,
+        superObjects: project.superObjects.map((superObject) =>
+          superObject.id === component.id
+            ? {
+                ...superObject,
+                presets: (component.presets ?? []).map((preset) =>
+                  preset.id === command.preset.id ? command.preset : preset,
+                ),
+              }
+            : superObject,
+        ),
+      };
+    }
+    case 'component/preset/remove': {
+      const component = findComponent(project, command.componentId);
+      return {
+        ...project,
+        superObjects: project.superObjects.map((superObject) =>
+          superObject.id === component.id
+            ? {
+                ...superObject,
+                presets: (component.presets ?? []).filter(
+                  (preset) => preset.id !== command.presetId,
+                ),
+              }
+            : superObject,
+        ),
+      };
+    }
     case 'model/remove': {
       const index = project.superObjects.findIndex(
         (superObject) => superObject.id === command.modelId,
@@ -658,12 +889,19 @@ function applyProjectCommand(project: Project, command: ProjectCommand): Project
       if (index < 0) {
         throw new CommandError('UNKNOWN_MODEL', `Unknown model: ${command.modelId}`);
       }
-      if (project.superObjects.length === 1) {
-        throw new CommandError('LAST_MODEL', 'A project needs at least one model');
+      const removed = project.superObjects[index]!;
+      if (removed.type === 'component' && componentUsage(project, removed.id).length > 0) {
+        throw new CommandError(
+          'COMPONENT_IN_USE',
+          `The component is used by an instance: ${removed.name}`,
+        );
       }
       const superObjects = project.superObjects.filter(
         (superObject) => superObject.id !== command.modelId,
       );
+      if (!superObjects.some((superObject) => superObject.type === 'model')) {
+        throw new CommandError('LAST_MODEL', 'A project needs at least one model');
+      }
       const activeSuperObjectId =
         project.activeSuperObjectId === command.modelId
           ? (superObjects[Math.min(index, superObjects.length - 1)]?.id ?? superObjects[0]!.id)
@@ -704,11 +942,30 @@ export function applyCommands(project: Project, commands: readonly Command[]): P
       );
     }
   }
+  // Component references are project-wide: an instance names a super-object,
+  // not an operation of its own model. A project that already carries a broken
+  // reference stays editable; only a new one is refused.
+  const componentsBefore = new Set(
+    componentIssues(project).map((issue) => componentIssueKey(issue)),
+  );
+  const introducedComponents = componentIssues(next).filter(
+    (issue) => !componentsBefore.has(componentIssueKey(issue)),
+  );
+  if (introducedComponents.length > 0) {
+    throw new CommandError(
+      'INVALID_COMPONENT',
+      introducedComponents.map((issue) => issue.message).join('; '),
+    );
+  }
   return touch(next);
 }
 
 function issueKey(issue: HistoryIssue): string {
   return `${issue.code}:${issue.featureId ?? ''}:${issue.message}`;
+}
+
+function componentIssueKey(issue: { code: string; message: string }): string {
+  return `${issue.code}:${issue.message}`;
 }
 
 export function applyCommand(project: Project, command: Command): Project {

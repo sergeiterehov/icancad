@@ -72,13 +72,13 @@ describe('thread feature', () => {
     expect(feature?.mode).toBe('cut');
     expect(feature?.profile.size).toBe('M10x1.5');
     expect(feature?.offset).toBe(-1);
-    expect(parsed.schemaVersion).toBe(10);
+    expect(parsed.schemaVersion).toBe(12);
   });
 
   it('reads a version 9 project as the current version', () => {
     const project = createProject('Old', 'Model');
     const parsed = parseProject({ ...project, schemaVersion: 9 });
-    expect(parsed.schemaVersion).toBe(10);
+    expect(parsed.schemaVersion).toBe(12);
   });
 
   it('exposes the profile and placement as formula parameters', () => {

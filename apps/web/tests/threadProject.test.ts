@@ -10,7 +10,7 @@ describe('thread test project', () => {
       fileURLToPath(new URL('../../../test-models/threads.icad', import.meta.url)),
     );
     const { project } = parseProjectFile(new Uint8Array(data));
-    expect(project.schemaVersion).toBe(10);
+    expect(project.schemaVersion).toBe(12);
     expect(project.superObjects).toHaveLength(7);
     for (const model of project.superObjects) {
       const thread = model.features.find(

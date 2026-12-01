@@ -109,9 +109,23 @@ async function sceneVersion(page: Page): Promise<number> {
 async function openRightDock(page: Page) {
   const dock = page.locator('.dock-right');
   if ((await dock.getAttribute('data-open')) === 'true') return;
-  const size = page.viewportSize()!;
-  await page.mouse.move(size.width - 4, size.height / 2);
+  // A hover only lends the panel: the tests that follow need it to stay while
+  // the pointer is busy elsewhere.
+  await page.evaluate(async (uiHref) => {
+    const ui = await import(uiHref);
+    ui.useUiStore.getState().setPinnedPanels(true);
+    ui.useUiStore.getState().setRightDockOpen(true);
+  }, UI);
   await expect(dock).toHaveAttribute('data-open', 'true');
+}
+
+/** A project variable lives in the project's own tab. */
+async function openProjectTab(page: Page) {
+  await openRightDock(page);
+  await page.getByTestId('right-panel-tabs').getByRole('button', { name: 'Project' }).click();
+  await expect(
+    page.getByTestId('right-panel-tabs').getByRole('button', { name: 'Project' }),
+  ).toHaveAttribute('data-active', 'true');
 }
 
 test.describe('formulas', () => {
@@ -187,10 +201,16 @@ test.describe('formulas', () => {
         { timeout: 60_000 },
       )
       .toEqual({ model: 20, error: 'UNKNOWN_NAME' });
-    const inspector = page.getByTestId('inspector');
-    await expect(inspector.locator('.panel-header').first()).toHaveText(/model/i);
-    await expect(inspector.locator('.panel-context-header')).toHaveText(/project/i);
+    const tabs = page.getByTestId('right-panel-tabs');
+    await expect(tabs.locator('[data-active="true"]')).toHaveAttribute('aria-label', /model/i);
     await expect(page.locator('[data-testid="model-variables-section"]')).toContainText('mheight');
+    // The project has a tab of its own, so its variables are a press away.
+    await openRightDock(page);
+    await tabs.getByRole('button', { name: 'Project' }).click();
+    await expect(tabs.getByRole('button', { name: 'Project' })).toHaveAttribute(
+      'data-active',
+      'true',
+    );
     await expect(page.locator('[data-testid="variables-section"]')).toContainText('pwidth');
   });
 
@@ -536,7 +556,7 @@ test.describe('formulas', () => {
       )
       .toBe(20);
 
-    await openRightDock(page);
+    await openProjectTab(page);
     const field = page.locator('.variable-row .dimension-field input');
     await expect(field).toHaveValue('20');
     await expect(page.locator('.variable-row .dimension-field')).toHaveClass(/is-formula/);
@@ -571,7 +591,7 @@ test.describe('formulas', () => {
       });
     }, DOC);
 
-    await openRightDock(page);
+    await openProjectTab(page);
     const field = page.locator('.variable-row .dimension-field');
     const input = field.locator('.dimension-input');
     await expect(input).toHaveValue('20');

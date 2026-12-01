@@ -688,7 +688,7 @@ describe('project serialization', () => {
       schemaVersion: 8,
     };
     const parsed = parseProject(JSON.parse(JSON.stringify(legacy)));
-    expect(parsed.schemaVersion).toBe(10);
+    expect(parsed.schemaVersion).toBe(12);
     const restored = modelOf(parsed).features.find(
       (feature): feature is ShellFeature => feature.type === 'shell',
     );

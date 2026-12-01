@@ -22,15 +22,21 @@ import { sketchProfiles, type ProfileRegion } from '@icancad/sketch';
 import {
   HISTORY_START,
   BODY_COLORS,
+  componentBodyId,
+  componentSketchObjectId,
+  componentVariantKey,
   defaultRevolve,
   extrudeBodyId,
   arrayBodyId,
   featureBodyId,
+  instanceOverrides,
   isMeshObject,
+  publishedObjects,
   shellBodyId,
   type ArrayDirection,
   type ArrayFeature,
   type BooleanFeature,
+  type ComponentInstanceFeature,
   type Resolved,
   type BodyFaceRef,
   type EdgeTreatmentFeature,
@@ -54,7 +60,8 @@ import { constraintsSatisfied } from '../sketch/constraintModel';
 import type { MeshFormat, MeshStats, ParsedMesh } from '@icancad/io';
 import { loadAsset } from '../persistence/db';
 import { nextBodyNumber, useDocumentStore } from '../stores/documentStore';
-import { resolvedModel } from '../stores/formulaStore';
+import { resolvedComponents, resolvedModel } from '../stores/formulaStore';
+import type { ComponentVariant, ComponentVariants } from '../stores/formulaStore';
 import { useUiStore } from '../stores/uiStore';
 import {
   useKernelStore,
@@ -88,6 +95,7 @@ import { addEmbedFor, UNION_EMBED } from './embed';
 import { splitAssignment, splitBodyId } from './splitBodies';
 import { RebuildCache, type RebuildCheckpoint } from './checkpoints';
 import { arrayPositionCount, IDENTITY_MATRIX, type Matrix3x4 } from './array';
+import { transformMesh } from './transformPreview';
 import {
   meshBounds,
   sketchBounds,
@@ -320,6 +328,8 @@ interface EvalContext {
   /** Sketches whose constraint values come from formulas. */
   drivenSketches?: ReadonlySet<string>;
   ghost?: GhostCollector;
+  /** Components the part uses, resolved per set of parameter values. */
+  components?: ComponentVariants;
 }
 
 // Snapshots belong to one model: switching models must not throw away the
@@ -476,7 +486,25 @@ function captureFeatureShapes(
 export function resetRebuildCache(): void {
   rebuildCaches.clear();
   arrayStampCache.clear();
+  componentBuilds.clear();
+  lastComponentStamp = null;
   liveShapes.clear();
+}
+
+/**
+ * What the last build resolved its components from. A component is not an
+ * operation of this model, so editing one replaces no feature object of the
+ * history: the stamp is what tells the snapshots the component moved.
+ */
+let lastComponentStamp: string | null = null;
+
+function keepComponentStamp(components: ComponentVariants | undefined): void {
+  const next = components?.stamp ?? '';
+  if (lastComponentStamp === next) return;
+  lastComponentStamp = next;
+  for (const cache of rebuildCaches.values()) cache.clear();
+  arrayStampCache.clear();
+  componentBuilds.clear();
 }
 
 export function abortRebuild(): void {
@@ -512,6 +540,8 @@ export function rebuildScene(
      * it is writing so the preview follows the pointer.
      */
     previewFeatureId?: string | null;
+    /** Components the part uses, resolved per set of parameter values. */
+    components?: ComponentVariants;
   },
 ): Promise<void> {
   if (useKernelStore.getState().status !== 'ready') return Promise.resolve();
@@ -521,6 +551,7 @@ export function rebuildScene(
       ? (options.previewFeatureId ?? null)
       : useDocumentStore.getState().editingFeatureId;
   const fromIndex = options?.fromIndex;
+  const components = options?.components ?? resolvedComponents();
   return kernelTaskQueue.enqueue({
     key: 'rebuild',
     label,
@@ -534,6 +565,7 @@ export function rebuildScene(
           false,
           options?.expressionErrors,
           options?.drivenSketches,
+          components,
         );
         rebuildFailures = 0;
       } catch (error) {
@@ -626,8 +658,10 @@ async function runRebuild(
   recovered = false,
   expressionErrors?: ReadonlySet<string>,
   drivenSketches?: ReadonlySet<string>,
+  components?: ComponentVariants,
 ): Promise<void> {
   const epoch = ++rebuildEpoch;
+  keepComponentStamp(components);
   const client = getKernelClient();
   const features = project.features;
 
@@ -691,7 +725,13 @@ async function runRebuild(
       }, LONG_OPERATION_MS);
       const startedAt = performance.now();
       try {
-        await evaluateFeature(feature, state, { client, epoch, project, drivenSketches });
+        await evaluateFeature(feature, state, {
+          client,
+          epoch,
+          project,
+          drivenSketches,
+          components,
+        });
       } finally {
         clearTimeout(timer);
         const took = performance.now() - startedAt;
@@ -799,7 +839,13 @@ async function runRebuild(
           const beforeShapes = new Map(next.bodyShapes);
           const startedAt = performance.now();
           try {
-            await evaluateFeature(previewFeature, next, { client, epoch, project, ghost });
+            await evaluateFeature(previewFeature, next, {
+              client,
+              epoch,
+              project,
+              ghost,
+              components,
+            });
           } finally {
             clearTimeout(baseTimer);
             useKernelStore
@@ -844,7 +890,15 @@ async function runRebuild(
   if (!recovered && cached && Object.values(state.featureErrors).includes('SHAPE_NOT_FOUND')) {
     rebuildCacheFor(project.id).clear();
     arrayStampCache.clear();
-    return runRebuild(project, previewFeatureId, 0, true);
+    return runRebuild(
+      project,
+      previewFeatureId,
+      0,
+      true,
+      expressionErrors,
+      drivenSketches,
+      components,
+    );
   }
 
   // Removed objects stay on screen while the deletion is previewed.
@@ -1073,6 +1127,27 @@ function buildPreview(
   };
 }
 
+/** Shape ids a stored state still reads, and so may not be disposed of. */
+function keepStateShapes(state: RebuildState, keep: Set<string>): void {
+  for (const shapeId of state.bodyShapes.values()) keep.add(shapeId);
+  // An array re-applies the tools of an earlier extrude, so they have to
+  // outlive the body snapshots that no longer name them.
+  for (const tool of state.featureTools.values()) {
+    for (const part of tool.parts) keep.add(part);
+  }
+  // An array compares a body with the shape it had before an operation, so
+  // both sides of every recorded change stay alive as well.
+  for (const changes of state.featureChanges.values()) {
+    for (const change of changes.values()) {
+      keep.add(change.before);
+      keep.add(change.after);
+    }
+  }
+  for (const shapes of state.featureCreatedShapes.values()) {
+    for (const shapeId of shapes.values()) keep.add(shapeId);
+  }
+}
+
 function disposeUnusedShapes(client: ReturnType<typeof getKernelClient>): void {
   // Caches of deleted models go away with their snapshots.
   const modelIds = new Set(
@@ -1084,26 +1159,11 @@ function disposeUnusedShapes(client: ReturnType<typeof getKernelClient>): void {
   const keep = new Set<string>();
   // Cached snapshots must stay continuable: their body shapes remain alive.
   for (const cache of rebuildCaches.values()) {
-    for (const checkpoint of cache.all()) {
-      for (const shapeId of checkpoint.state.bodyShapes.values()) keep.add(shapeId);
-      // An array re-applies the tools of an earlier extrude, so they have to
-      // outlive the body snapshots that no longer name them.
-      for (const tool of checkpoint.state.featureTools.values()) {
-        for (const part of tool.parts) keep.add(part);
-      }
-      // An array compares a body with the shape it had before an operation, so
-      // both sides of every recorded change stay alive as well.
-      for (const changes of checkpoint.state.featureChanges.values()) {
-        for (const change of changes.values()) {
-          keep.add(change.before);
-          keep.add(change.after);
-        }
-      }
-      for (const shapes of checkpoint.state.featureCreatedShapes.values()) {
-        for (const shapeId of shapes.values()) keep.add(shapeId);
-      }
-    }
+    for (const checkpoint of cache.all()) keepStateShapes(checkpoint.state, keep);
   }
+  // A built component variant is a snapshot of its own: every instance copies
+  // from it, so its shapes outlive the model that asked for them.
+  for (const build of componentBuilds.values()) keepStateShapes(build.state, keep);
   for (const shapeId of [...liveShapes]) {
     if (keep.has(shapeId)) continue;
     liveShapes.delete(shapeId);
@@ -1363,8 +1423,198 @@ async function evaluateFeature(
     return;
   }
 
+  if (feature.type === 'component') {
+    // Bodies are whatever this rebuild reports; an operation that no longer
+    // inserts something (or fails) owns none.
+    state.createdBodies.set(feature.id, []);
+    try {
+      await applyComponentInstance(feature, state, context);
+    } catch (error) {
+      state.featureErrors[feature.id] = kernelErrorCode(error);
+      state.blockedFeatureId = feature.id;
+      return;
+    }
+    if (state.featureErrors[feature.id]) state.blockedFeatureId = feature.id;
+    return;
+  }
+
   state.featureErrors[feature.id] = 'NOT_IMPLEMENTED';
   state.blockedFeatureId = feature.id;
+}
+
+/** What one variant of a component built, kept for every instance asking for it. */
+interface ComponentBuild {
+  state: RebuildState;
+  error: string | null;
+}
+
+const componentBuilds = new Map<string, ComponentBuild>();
+/** Variants kept built; beyond it the oldest go and their shapes with them. */
+const COMPONENT_BUILD_LIMIT = 32;
+
+/**
+ * Runs the operations of one variant through the very same pipeline a model
+ * uses, in a state of its own. A component may hold instances of other
+ * components, so the recursion is the feature chain itself.
+ */
+async function buildComponentVariant(
+  key: string,
+  variant: ComponentVariant,
+  components: ComponentVariants | undefined,
+  client: ReturnType<typeof getKernelClient>,
+  epoch: number,
+): Promise<ComponentBuild> {
+  const cached = componentBuilds.get(key);
+  if (cached) return cached;
+  const state = emptyState();
+  const drivenSketches = new Set(variant.drivenSketches);
+  for (const feature of variant.model.features) {
+    if (feature.suppressed) continue;
+    await evaluateFeature(feature, state, {
+      client,
+      epoch,
+      project: variant.model,
+      drivenSketches,
+      components,
+    });
+    const error = state.featureErrors[feature.id];
+    if (error) {
+      const result: ComponentBuild = { state, error };
+      componentBuilds.set(key, result);
+      return result;
+    }
+    if (state.blockedFeatureId) break;
+  }
+  // Every variant of a component builds the same operations, so they all name
+  // their kernel shapes the same way: building one variant would overwrite the
+  // shapes of another. The result is copied into a scope of its own before it
+  // is cached, and every instance reads only these copies.
+  await isolateVariantShapes(key, state, client, epoch);
+  if (epoch !== rebuildEpoch) return { state, error: 'REBUILD_ABORTED' };
+  const result: ComponentBuild = { state, error: null };
+  if (componentBuilds.size >= COMPONENT_BUILD_LIMIT) componentBuilds.clear();
+  componentBuilds.set(key, result);
+  return result;
+}
+
+/** Copies the shapes a built variant still reads into the variant's own scope. */
+async function isolateVariantShapes(
+  key: string,
+  state: RebuildState,
+  client: ReturnType<typeof getKernelClient>,
+  epoch: number,
+): Promise<void> {
+  for (const [bodyId, shapeId] of [...state.bodyShapes]) {
+    const copyId = trackShape(`variant:${key}:${bodyId}`);
+    await client.request<MakeBoxResult>({
+      type: 'transform-shape',
+      params: { shapeId: copyId, sourceShapeId: shapeId, matrix: IDENTITY_MATRIX },
+    });
+    if (epoch !== rebuildEpoch) return;
+    state.bodyShapes.set(bodyId, copyId);
+  }
+}
+
+/**
+ * One operation of the model inserts what the component publishes: its visible
+ * bodies become bodies of this model, its meshes become mesh objects, and its
+ * visible sketches become sketch objects with their geometry already placed.
+ * Everything is copied into a scope of the instance, so names, selections and
+ * metadata of one instance never mix with another.
+ */
+async function applyComponentInstance(
+  feature: Resolved<ComponentInstanceFeature>,
+  state: RebuildState,
+  context: EvalContext,
+): Promise<void> {
+  const { client, epoch, components } = context;
+  const key = componentVariantKey(feature.componentId, instanceOverrides(feature));
+  const variant = components?.variants[key];
+  if (!variant) {
+    state.featureErrors[feature.id] = 'COMPONENT_NOT_FOUND';
+    state.blockedFeatureId = feature.id;
+    return;
+  }
+  if (variant.errorFeatureIds.length > 0) {
+    state.featureErrors[feature.id] = 'EXPRESSION_ERROR';
+    state.blockedFeatureId = feature.id;
+    return;
+  }
+  const built = await buildComponentVariant(key, variant, components, client, epoch);
+  if (epoch !== rebuildEpoch) return;
+  if (built.error) {
+    state.featureErrors[feature.id] = built.error;
+    state.blockedFeatureId = feature.id;
+    return;
+  }
+
+  const published = publishedObjects(variant.model);
+  const matrix = transformMatrix(feature.transform, [0, 0, 0]);
+  const rotation = transformRotation(feature.transform.rotation);
+  const scale = feature.transform.scale > 0 ? feature.transform.scale : 1;
+  const created: string[] = [];
+
+  for (const body of published.bodies) {
+    const shapeId = built.state.bodyShapes.get(body.id);
+    if (!shapeId) continue;
+    const copyId = componentBodyId(feature.id, body.id);
+    const copyShapeId = trackShape(`${feature.id}:${body.id}`);
+    const result = await client.request<MakeBoxResult>({
+      type: 'transform-shape',
+      params: {
+        shapeId: copyShapeId,
+        sourceShapeId: shapeId,
+        matrix,
+        nameScope: feature.id,
+        owner: feature.id,
+      },
+    });
+    if (epoch !== rebuildEpoch) return;
+    const mesh = await client.request<TessellationResult>({
+      type: 'tessellate',
+      shapeId: copyShapeId,
+    });
+    if (epoch !== rebuildEpoch) return;
+    state.bodyShapes.set(copyId, copyShapeId);
+    state.bodyOwner.set(copyId, feature.id);
+    state.bodySource.set(copyId, feature.id);
+    state.bodyStats[copyId] = result.stats;
+    state.meshes[copyId] = mesh;
+    ownAllFaces(state.faceOwners, copyId, result.stats.faces, feature.id);
+    created.push(copyId);
+  }
+
+  for (const meshBody of published.meshes) {
+    const mesh = built.state.meshes[meshBody.id];
+    if (!mesh) continue;
+    const copyId = componentBodyId(feature.id, meshBody.id);
+    state.meshes[copyId] = transformMesh(mesh, matrix);
+    state.bodyOwner.set(copyId, feature.id);
+    state.bodySource.set(copyId, feature.id);
+    created.push(copyId);
+  }
+
+  // The sketches a component offers are its own visible ones and whichever
+  // ones its inner instances inserted. A hidden own sketch stays inside, and a
+  // sketch of an inner instance was already passed on by that instance.
+  const ownSketches = new Set(
+    variant.model.features
+      .filter((candidate) => candidate.type === 'sketch')
+      .map((candidate) => candidate.id),
+  );
+  const directSketches = new Set(published.sketches.map((sketch) => sketch.id));
+  for (const [sketchId, inner] of built.state.sketches) {
+    if (ownSketches.has(sketchId) && !directSketches.has(sketchId)) continue;
+    const frame = built.state.sketchFrames[sketchId];
+    if (!frame) continue;
+    const moved = transformSketchGeometry(frame, inner.entities, scale, rotation, matrix);
+    const copyId = componentSketchObjectId(feature.id, sketchId);
+    state.sketches.set(copyId, { ...inner, id: copyId });
+    state.sketchFrames[copyId] = moved.frame;
+    state.sketchOverrides.set(copyId, moved.entities);
+  }
+
+  state.createdBodies.set(feature.id, created);
 }
 
 function kernelErrorCode(error: unknown): string {
@@ -3568,14 +3818,7 @@ async function applyThread(
           height,
           crestFlat,
           rootFlat,
-          direction:
-            feature.mode === 'cut'
-              ? face.external
-                ? -1
-                : 1
-              : face.external
-                ? 1
-                : -1,
+          direction: feature.mode === 'cut' ? (face.external ? -1 : 1) : face.external ? 1 : -1,
           angularSign: (feature.hand === 'left' ? -1 : 1) * axialSign,
           axialSign,
           overlap,

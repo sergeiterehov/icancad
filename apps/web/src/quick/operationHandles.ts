@@ -43,6 +43,7 @@ import {
 import { primitiveHandles } from './primitiveHandles';
 import { arrayHandles } from './arrayHandles';
 import { sketchRotationHandles } from './sketchRotationHandles';
+import { instanceHandles } from './instanceHandles';
 import { transformHandles } from './transformHandles';
 import { quickTargetKey, type QuickTargetGeometry } from './types';
 import { threadFaceGeometry } from './thread';
@@ -215,6 +216,7 @@ export function operationHandles(context: OperationHandleContext): OperationHand
     ...arrayHandles(context),
     ...sketchRotationHandles(context),
     ...transformHandles(context),
+    ...instanceHandles(context),
     // A disabled grip is one a formula drives, and it has nothing to drag; a
     // tick is drawn but never grabbed, so it is the one disabled handle that
     // still belongs on screen.

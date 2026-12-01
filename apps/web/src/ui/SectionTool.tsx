@@ -9,7 +9,8 @@ export function SectionTool() {
   const { t } = useTranslation();
   const sectionPlanes = useDocumentStore((state) => activeModel(state.project).view.sectionPlanes);
   const setSectionPlanes = useDocumentStore((state) => state.setSectionPlanes);
-  const sectionEnabled = useUiStore((state) => state.sectionEnabled);
+  const modelId = useDocumentStore((state) => state.project.activeSuperObjectId);
+  const sectionEnabled = useUiStore((state) => state.sectionEnabledByModel[modelId] ?? true);
   const setSectionEnabled = useUiStore((state) => state.setSectionEnabled);
   const activeSketchId = useUiStore((state) => state.activeSketchId);
   const active = sectionEnabled && (sectionPlanes.length > 0 || activeSketchId !== null);
@@ -26,10 +27,10 @@ export function SectionTool() {
         visible: true,
       };
       setSectionPlanes([plane]);
-      setSectionEnabled(true);
+      setSectionEnabled(modelId, true);
       return;
     }
-    setSectionEnabled(!sectionEnabled);
+    setSectionEnabled(modelId, !sectionEnabled);
   };
 
   return (

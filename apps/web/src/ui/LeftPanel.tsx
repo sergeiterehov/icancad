@@ -45,6 +45,7 @@ import {
 } from './objectMenu';
 import { showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { FeatureIcon, SketchIcon } from './featureIcons';
+import { instanceSketchObjects } from '../component/instances';
 import { ModelSwitcher } from './ModelSwitcher';
 import { RenameInput } from './RenameInput';
 import { Tooltip } from './Tooltip';
@@ -53,7 +54,14 @@ import { useListSelection } from './useListSelection';
 /** One row of the tree, in the order it is shown. */
 type TreeEntry =
   | { kind: 'body'; key: string; body: BodyObject }
-  | { kind: 'sketch'; key: string; feature: SketchFeature; phantom: boolean }
+  | {
+      kind: 'sketch';
+      key: string;
+      feature: SketchFeature;
+      phantom: boolean;
+      /** Inserted by an instance: shown and picked, never edited. */
+      readOnly?: boolean;
+    }
   | { kind: 'preview'; key: string; mark: PreviewBodyMark };
 
 /** The document object a body row stands for. */
@@ -156,13 +164,16 @@ export function LeftPanel() {
   };
 
   const highlightedBodyIds = linkedBodyIds(selection, project);
-  const hasSketches = project.features.some(
-    (feature) =>
-      feature.type === 'sketch' &&
-      (activeIds.has(feature.id) || feature.id === preview?.featureId) &&
-      sketchPlaneReady(feature) &&
-      !featureErrors[feature.id],
-  );
+  const insertedSketches = instanceSketchObjects(useDocumentStore.getState().project, project);
+  const hasSketches =
+    insertedSketches.length > 0 ||
+    project.features.some(
+      (feature) =>
+        feature.type === 'sketch' &&
+        (activeIds.has(feature.id) || feature.id === preview?.featureId) &&
+        sketchPlaneReady(feature) &&
+        !featureErrors[feature.id],
+    );
   // The operation being edited reports which objects it adds, changes or
   // removes, so the tree shows the same phantom delta as the viewport.
   // A silent mark exists so picking uses the input shape; the tree says nothing
@@ -205,6 +216,16 @@ export function LeftPanel() {
     for (const body of bodiesByCreator.get(feature.id) ?? []) {
       entries.push({ kind: 'body', key: selectionKey(bodySelection(body)), body });
       placedBodies.add(body.id);
+    }
+    for (const object of insertedSketches) {
+      if (object.instanceId !== feature.id) continue;
+      entries.push({
+        kind: 'sketch',
+        key: selectionKey({ kind: 'sketch', id: object.id }),
+        feature: object.feature,
+        phantom: false,
+        readOnly: true,
+      });
     }
   }
   for (const body of bodies) {
@@ -324,7 +345,28 @@ export function LeftPanel() {
     );
   };
 
-  const renderSketch = (feature: SketchFeature, phantom = false): ReactNode => {
+  const renderSketch = (feature: SketchFeature, phantom = false, readOnly = false): ReactNode => {
+    if (readOnly) {
+      const selected = isDirectlySelected(selection, 'sketch', feature.id);
+      return (
+        <div
+          key={feature.id}
+          className={clsx('tree-row', selected && 'selected')}
+          data-testid="instance-sketch-row"
+        >
+          <button
+            type="button"
+            className="tree-main"
+            onClick={(event) => clickRow(event, selectionKey({ kind: 'sketch', id: feature.id }))}
+          >
+            <span className="tree-icon" style={{ color: SKETCH_COLOR }}>
+              <SketchIcon size={14} />
+            </span>
+            <span className="tree-name">{feature.name}</span>
+          </button>
+        </div>
+      );
+    }
     if (phantom) {
       // The edited sketch is the operation's result: shown, not selectable.
       return (
@@ -366,6 +408,7 @@ export function LeftPanel() {
               icon: <SketchIcon size={14} />,
               onSelect: () => setActiveSketch(feature.id),
               disabled: !canEditSketch(feature, featureErrors),
+              hint: canEditSketch(feature, featureErrors) ? undefined : t('sketch.cannotEdit'),
             },
             ...objectMenu(feature.id),
           ]);
@@ -451,7 +494,7 @@ export function LeftPanel() {
     entry.kind === 'body'
       ? renderBody(entry.body)
       : entry.kind === 'sketch'
-        ? renderSketch(entry.feature, entry.phantom)
+        ? renderSketch(entry.feature, entry.phantom, entry.readOnly)
         : renderPreview(entry.mark),
   );
 

@@ -487,6 +487,258 @@ button:disabled {
   border-left: 1px solid var(--border);
 }
 
+/* The settings tabs of a side dock. They are navigation, not a control of a
+   field: no track and no even split, just words that sit one after another. The
+   open one is lit, the others are quiet until the pointer finds them, and the
+   symbols of the project and the sections are pushed to the right edge. */
+.dock-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  /* The row hangs a little below the edge: the gap above a tab is the gap the
+     panel keeps between the tabs and its first field. */
+  padding: 10px 8px 4px;
+  overflow: hidden;
+}
+
+.dock-tabs-end {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.dock-settings-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  min-width: 0;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dock-settings-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* One symbol, as wide as the tap target it sits in. */
+.dock-settings-tab-symbol {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+}
+
+.dock-settings-tab:hover:not([data-active='true']) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.dock-settings-tab[data-active='true'] {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.dock-settings-tab-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+/* The inner edge of a dock is a grip: a form is the user's room, so its width
+   follows the hand. It stays invisible until the pointer finds it. */
+.dock-resize {
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  width: 10px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.dock-left .dock-resize {
+  right: -5px;
+}
+
+.dock-right .dock-resize {
+  left: -5px;
+}
+
+.dock-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.dock-resize:hover::after,
+.dock-resize:focus-visible::after {
+  background: var(--accent);
+}
+
+.dock-resize:focus-visible {
+  outline: none;
+}
+
+/* The form of a component: a table with a header over its columns. */
+/* The values of a component's parameters, collected the same way wherever they
+   are asked for: a name over its field, and room between two pairs. */
+.parameter-values {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.parameter-value-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.parameter-info {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  color: var(--text-faint);
+}
+
+.parameter-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.parameter-table-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 4px;
+  font-size: 9.5px;
+  color: var(--text-faint);
+}
+
+.parameter-table-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.parameter-table-head > span:nth-child(1) {
+  flex: 0 0 42px;
+}
+
+.parameter-table-head > span:nth-child(2),
+.parameter-table-head > span:nth-child(3) {
+  flex: 1 1 auto;
+}
+
+.parameter-table-head > span:nth-child(4) {
+  flex: 0 0 22px;
+}
+
+.parameter-table-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.parameter-table-row:last-child {
+  border-bottom: none;
+}
+
+.parameter-table-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.parameter-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 42px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.parameter-type:hover {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.parameter-unit {
+  font-size: 9.5px;
+  color: var(--text-faint);
+}
+
+.parameter-table-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0 4px 0;
+}
+
+/* The variants of a component: one choice per row, the chosen one builds. */
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.preset-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  text-align: left;
+}
+
+.preset-choice:hover {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.preset-choice[data-active='true'] {
+  color: var(--accent);
+}
+
+.preset-choice-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .kernel-indicator {
   width: 30px;
   height: 30px;
@@ -732,6 +984,13 @@ button:disabled {
   padding-bottom: 12px;
 }
 
+/* A section with nothing to list is its heading and its action alone: even
+   insets keep the heading from sitting low in an empty box. */
+.panel-section:has(> .panel-section-header:only-child) {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
 /* A section whose switch is off has no body: the header is the whole content. */
 .panel-section:has(> .panel-section-header:only-child) > .panel-section-header {
   margin-bottom: 0;
@@ -744,15 +1003,17 @@ button:disabled {
   margin-bottom: 4px;
 }
 
+/* A heading over labels: the same small capitals, but carried heavier so a block
+   never reads like the name of a field. */
 .panel-section-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 9.5px;
-  font-weight: 400;
+  font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: none;
-  color: var(--text-faint);
+  color: var(--text-dim);
 }
 
 .panel-section-icon {
@@ -779,15 +1040,6 @@ button:disabled {
   font-weight: 500;
   color: var(--text-dim);
   white-space: nowrap;
-}
-
-.panel-count {
-  font-size: 9px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--panel-3);
-  color: var(--text-dim);
-  letter-spacing: 0;
 }
 
 .model-switcher {
@@ -829,16 +1081,8 @@ button:disabled {
   font-weight: 600;
 }
 
-.section-panel {
-  flex: 0 0 auto;
-}
-
 .section-panel-body {
   padding-bottom: 12px;
-}
-
-.section-panel + .panel > .panel-header {
-  border-top: 1px solid var(--border);
 }
 
 .model-list {
@@ -1528,7 +1772,7 @@ html[data-pointer='finger'] .tree-row .tree-eye {
    painted under the list it belongs to. */
 .tooltip {
   position: fixed;
-  z-index: 1300;
+  z-index: 1500;
   max-width: 290px;
   padding: 6px 8px;
   border: 1px solid var(--border-strong);
@@ -2525,7 +2769,9 @@ button.selection-item.sketch-entity-row[data-active='true'] {
 
 .context-menu {
   position: fixed;
-  z-index: 1100;
+  /* Above the popovers a menu can be opened from, such as the parameters of a
+     component. */
+  z-index: 1450;
   min-width: 184px;
   /* A menu that does not fit the window scrolls instead of running off it: the
      host keeps it inside the edges, and this keeps it inside the height. */
@@ -2787,7 +3033,7 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 0 9px;
+  padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel-2);
@@ -2828,6 +3074,47 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   font-size: 9.5px;
   color: var(--text-faint);
   flex: 0 0 auto;
+}
+
+/* A mark inside a field: the type of a value, the required star. */
+.dimension-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  color: var(--text-faint);
+}
+
+/* A button inside a field: the type of a parameter, the list of presets. */
+.dimension-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.dimension-action:hover {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+/* A field that shows a stored value: it is read, not typed. */
+.dimension-field.is-disabled,
+.dimension-field.is-disabled:hover {
+  border-color: transparent;
+  background: var(--panel-2);
+}
+
+.dimension-field.is-disabled .dimension-input {
+  color: var(--text-dim);
+  -webkit-text-fill-color: var(--text-dim);
+  opacity: 1;
 }
 
 .dimension-field.has-error {
@@ -3892,40 +4179,57 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   color: var(--text-dim);
 }
 
-/* One control height across the inspector: fields, pickers, buttons and the
-   segmented rows line up instead of stepping by a pixel or two. */
+/* One control height across the inspector and its popovers: fields, pickers,
+   buttons and the segmented rows line up instead of stepping by a pixel or two. */
 .dock-right .panel .input,
 .dock-right .panel .picker-field,
 .dock-right .panel .btn,
-.dock-right .panel .select {
+.dock-right .panel .select,
+.kernel-popover .input,
+.kernel-popover .picker-field,
+.kernel-popover .btn,
+.kernel-popover .select {
   height: 30px;
 }
 
-/* Right-panel controls are filled surfaces rather than outlined boxes: the
-   border is visual noise, so the field and button keep only their background. */
+/* Panel and popover controls are filled surfaces rather than outlined boxes:
+   the border is visual noise, so the field and button keep only their
+   background. A popover is drawn on the same surface as a panel and follows the
+   same rule, so a form looks the same wherever it opens. */
 .dock-right .input,
 .dock-right .picker-field,
 .dock-right .btn,
 .dock-right .select,
-.dock-right .dimension-field {
+.dock-right .dimension-field,
+.kernel-popover .input,
+.kernel-popover .picker-field,
+.kernel-popover .btn,
+.kernel-popover .select,
+.kernel-popover .dimension-field {
   border-color: transparent;
 }
 
 .dock-right .input:focus,
 .dock-right .dimension-field:focus-within,
-.dock-right .sketch-offset-field:focus-within {
+.dock-right .sketch-offset-field:focus-within,
+.kernel-popover .input:focus,
+.kernel-popover .dimension-field:focus-within {
   border-color: transparent;
   background: var(--panel-3);
 }
 
 .dock-right .dimension-field:hover,
-.dock-right .sketch-offset-field:hover {
+.dock-right .sketch-offset-field:hover,
+.kernel-popover .dimension-field:hover {
   border-color: transparent;
 }
 
 .dock-right .picker-field:focus-visible,
 .dock-right .btn:focus-visible,
-.dock-right .select:focus-visible {
+.dock-right .select:focus-visible,
+.kernel-popover .picker-field:focus-visible,
+.kernel-popover .btn:focus-visible,
+.kernel-popover .select:focus-visible {
   border-color: transparent;
 }
 

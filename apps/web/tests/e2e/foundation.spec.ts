@@ -141,6 +141,54 @@ async function waitForRightView(page: Page) {
     .toBe(String(Math.PI / 2));
 }
 
+/** The right dock may have tucked away; a field in it needs it open and kept. */
+async function openRightDock(page: Page) {
+  const dock = page.locator('.dock-right');
+  if ((await dock.getAttribute('data-open')) === 'true') return;
+  // A hover only lends the panel: the tests that follow need it to stay while
+  // the pointer is busy elsewhere.
+  await page.evaluate(async () => {
+    const uiUrl = performance
+      .getEntriesByType('resource')
+      .map((entry) => entry.name)
+      .find((name) => name.includes('/src/stores/uiStore.ts'));
+    const ui = await import(uiUrl ?? '/src/stores/uiStore.ts');
+    ui.useUiStore.getState().setPinnedPanels(true);
+    ui.useUiStore.getState().setRightDockOpen(true);
+  });
+  await expect(dock).toHaveAttribute('data-open', 'true');
+}
+
+/** Sections are a settings tab of the right panel, so their list lives there. */
+function sectionsTab(page: Page) {
+  return page.getByTestId('right-panel-tabs').getByRole('button', { name: 'Sections' });
+}
+
+/** Opens the dock and comes back on the sections tab. */
+async function openSections(page: Page) {
+  await openRightDock(page);
+  await sectionsTab(page).click();
+}
+
+/** The switch in the sections header: what turns the planes on and off. */
+function sectionSwitch(page: Page) {
+  return page.getByTestId('section-panel').getByRole('switch', { name: 'Sections' });
+}
+
+/** Opens the sections tab and gives the model one plane to show. */
+async function addSectionPlane(page: Page) {
+  await openSections(page);
+  const toggle = sectionSwitch(page);
+  if ((await toggle.getAttribute('aria-checked')) !== 'true') await toggle.click();
+  await page.getByRole('button', { name: 'Add plane' }).click();
+  await expect(page.locator('.section-plane').first()).toBeVisible();
+}
+
+/** The tab the panel is showing: the model's own when nothing is picked. */
+function shownTab(page: Page) {
+  return page.getByTestId('right-panel-tabs').locator('[data-active="true"]');
+}
+
 /** The inspector names the type of the selected object in its header. */
 function inspectorTitle(page: Page) {
   return page.getByTestId('inspector').locator('.panel-header > span').first();
@@ -758,7 +806,7 @@ test.describe('ICANCad foundation', () => {
     await page.getByRole('button', { name: 'Project menu' }).click();
     await page.getByRole('menuitem', { name: 'Language' }).hover();
     await page.getByRole('menuitem', { name: 'Русский' }).click();
-    await expect(inspectorTitle(page)).toHaveText(/модель/i);
+    await expect(shownTab(page)).toHaveAttribute('aria-label', /модель/i);
 
     // A language item keeps the menu open, rebuilt in the new language, so the
     // next press on the trigger would close it instead of opening it again.
@@ -793,14 +841,20 @@ test.describe('ICANCad foundation', () => {
     // The panel header names the type of the selected object.
     await expect(inspectorTitle(page)).toHaveText(/тело/i);
     await page.keyboard.press('Escape');
-    await expect(inspectorTitle(page)).toHaveText(/модель/i);
+    await expect(shownTab(page)).toHaveAttribute('aria-label', /модель/i);
   });
   test('adds and controls multiple section planes', async ({ page }) => {
     await openApp(page);
     await addBox(page);
 
-    await toolRail(page).getByRole('button', { name: 'Section', exact: true }).click();
+    // Sections have a tab of their own, and their switch is on by default: the
+    // list is empty until a first plane is added.
+    await sectionsTab(page).click();
+    const toggle = sectionSwitch(page);
     const planes = page.locator('.section-plane');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(planes).toHaveCount(0);
+    await page.getByRole('button', { name: 'Add plane' }).click();
     await expect(planes).toHaveCount(1);
     await expect(planes.first().getByRole('combobox', { name: 'Plane orientation' })).toHaveValue(
       'y',
@@ -822,32 +876,35 @@ test.describe('ICANCad foundation', () => {
     await planes.nth(1).getByRole('button', { name: 'Remove plane' }).click();
     await expect(planes).toHaveCount(1);
 
-    const sectionTool = toolRail(page).getByRole('button', { name: 'Section', exact: true });
-    await sectionTool.click();
-    await expect(sectionTool).not.toHaveAttribute('data-active', 'true');
+    // The switch turns the planes off and on; the tab keeps the list in place.
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await expect(planes).toHaveCount(0);
-    await sectionTool.click();
-    await expect(sectionTool).toHaveAttribute('data-active', 'true');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
     await expect(planes).toHaveCount(1);
 
     await planes.first().getByRole('button', { name: 'Hide plane' }).click();
     await expect(planes.first().getByRole('button', { name: 'Show plane' })).toBeVisible();
-    await sectionTool.click();
+    await toggle.click();
     await expect(planes).toHaveCount(0);
-    await sectionTool.click();
+    await toggle.click();
     await expect(planes.first().getByRole('button', { name: 'Show plane' })).toBeVisible();
     await expect(page.getByTestId('save-state')).toHaveAttribute('data-state', 'saved');
 
     await page.reload();
-    await expect(sectionTool).toBeVisible({ timeout: 120_000 });
-    await expect(sectionTool).toHaveAttribute('data-active', 'true');
+    await expect(page.getByTestId('viewport-skeleton')).toHaveCount(0, { timeout: 120_000 });
+    // Both the switch and the hidden plane are part of the document's state.
+    await sectionsTab(page).click();
+    await expect(sectionSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(planes.first().getByRole('button', { name: 'Show plane' })).toBeVisible();
 
-    await sectionTool.click();
-    await expect(sectionTool).not.toHaveAttribute('data-active', 'true');
+    await sectionSwitch(page).click();
+    await expect(sectionSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await page.reload();
-    await expect(sectionTool).toBeVisible({ timeout: 120_000 });
-    await expect(sectionTool).not.toHaveAttribute('data-active', 'true');
+    await expect(page.getByTestId('viewport-skeleton')).toHaveCount(0, { timeout: 120_000 });
+    await sectionsTab(page).click();
+    await expect(sectionSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await expect(planes).toHaveCount(0);
   });
 
@@ -861,7 +918,7 @@ test.describe('ICANCad foundation', () => {
     await page.getByRole('menuitem', { name: 'Right' }).click();
     await waitForRightView(page);
 
-    await toolRail(page).getByRole('button', { name: 'Section', exact: true }).click();
+    await addSectionPlane(page);
     const offset = page.locator('.section-plane').first().getByRole('textbox', { name: 'Offset' });
     await offset.fill('10');
     await offset.press('Enter');
@@ -880,6 +937,10 @@ test.describe('ICANCad foundation', () => {
     await page.mouse.click(centerX - 60, centerY);
     await expect(page.locator('.tree-row.selected')).toHaveCount(0);
 
+    // Picking an object in the view moves the panel to that object, so the
+    // planes are a tab away again.
+    await sectionsTab(page).click();
+
     // While the plane waits for its face it cuts nothing, so the half the
     // section was hiding is back and a click there picks its face.
     const plane = page.locator('.section-plane').first();
@@ -896,7 +957,7 @@ test.describe('ICANCad foundation', () => {
     await openApp(page);
     await addBox(page);
 
-    await toolRail(page).getByRole('button', { name: 'Section', exact: true }).click();
+    await addSectionPlane(page);
     const plane = page.locator('.section-plane').first();
     const picker = page.getByTestId('section-face-picker');
     await expect(picker).toHaveCount(0);
@@ -955,8 +1016,7 @@ test.describe('ICANCad foundation', () => {
     await expect(page.getByText('Volume')).toBeVisible();
     await expect(page.getByText('Components')).toBeVisible();
 
-    await toolRail(page).getByRole('button', { name: 'Section', exact: true }).click();
-    await expect(page.locator('.section-plane')).toHaveCount(1);
+    await addSectionPlane(page);
     const offset = page.getByRole('textbox', { name: 'Offset' });
     await offset.fill('10');
     await offset.press('Enter');
@@ -1687,7 +1747,7 @@ test.describe('ICANCad foundation', () => {
     await openApp(page);
     const tools = page.locator('.tool-dock');
     await expect(tools.getByRole('button', { name: 'Select', exact: true })).toHaveCount(0);
-    await expect(tools.getByRole('button', { name: 'Section', exact: true })).toBeVisible();
+    await expect(tools.getByRole('button', { name: 'Primitives', exact: true })).toBeVisible();
 
     await tools.getByRole('button', { name: 'Sketch', exact: true }).click();
     await page.getByRole('menuitem', { name: 'XY plane' }).click();
@@ -1695,13 +1755,18 @@ test.describe('ICANCad foundation', () => {
     await expect(tools.getByRole('button', { name: 'Projection', exact: true })).toBeVisible();
     await expect(tools.getByRole('button', { name: 'Finish sketch', exact: true })).toBeVisible();
     await expect(tools.getByRole('button', { name: 'Section', exact: true })).toBeVisible();
+    // The tools of the model give way to the tools of the sketch.
+    await expect(tools.getByRole('button', { name: 'Primitives', exact: true })).toHaveCount(0);
     await expect(page.locator('.sketch-toolbar')).toHaveCount(0);
 
-    // While a sketch is open the sketch plane is already a section entry.
+    // While a sketch is open the sketch plane is already a section entry of the
+    // sections tab.
     const sectionButton = tools.getByRole('button', { name: 'Section', exact: true });
+    await openSections(page);
     await expect(page.locator('.section-plane')).toHaveCount(1);
     await sectionButton.click();
     await expect(page.locator('.section-plane')).toHaveCount(0);
+    // Turning them back on opens their tab, so the planes are on screen again.
     await sectionButton.click();
     await expect(page.locator('.section-plane')).toHaveCount(1);
 
@@ -1967,7 +2032,7 @@ test.describe('ICANCad foundation', () => {
 
     // The second click continues the chain: two lines and a shared vertex.
     const composition = page.locator('.panel-section', { hasText: 'Geometry' });
-    await expect(composition.locator('.panel-count')).toHaveText('2');
+    await expect(composition.locator('.sketch-entity-row')).toHaveCount(2);
     await expect(page.locator('.panel-section', { hasText: 'Constraints' })).toContainText(
       'Coincident',
     );
@@ -2253,7 +2318,7 @@ test.describe('ICANCad foundation', () => {
     // The settings belong to the focus: with the cursor elsewhere the operation
     // is not selected either, and the inspector speaks about the model.
     await expect(page.locator('.timeline-op.selected')).toHaveCount(0);
-    await expect(inspectorTitle(page)).toHaveText(/model/i);
+    await expect(shownTab(page)).toHaveAttribute('aria-label', /model/i);
     // The cursor stands in front of the box, so the box is not in the model.
     await expect(page.locator('.tree-row')).toHaveCount(0);
   });
@@ -2363,7 +2428,7 @@ test.describe('ICANCad foundation', () => {
     await openApp(page);
     await addBox(page);
 
-    await toolRail(page).getByRole('button', { name: 'Section', exact: true }).click();
+    await addSectionPlane(page);
     const planes = page.locator('.section-plane');
     await expect(planes).toHaveCount(1);
     await page.getByRole('button', { name: 'Add plane' }).click();
@@ -2374,6 +2439,8 @@ test.describe('ICANCad foundation', () => {
     await expect(page.locator('.sketch-overlay')).toBeVisible();
     // Entering a sketch animates the camera; wait so clicks map to the settled view.
     await page.waitForTimeout(600);
+    // The sketch takes the panel over, so its own list is a tab away.
+    await sectionsTab(page).click();
     await expect(planes).toHaveCount(3);
 
     const sketchPlane = planes.first();
@@ -2388,6 +2455,8 @@ test.describe('ICANCad foundation', () => {
 
     await page.getByRole('button', { name: 'Finish sketch', exact: true }).click();
     await expect(page.locator('.sketch-overlay')).toHaveCount(0);
+    // The finished sketch takes the panel; the planes are still one tab away.
+    await sectionsTab(page).click();
     await expect(planes).toHaveCount(2);
   });
   test('dims unrelated constraints and elements', async ({ page }) => {
@@ -2829,12 +2898,13 @@ test.describe('ICANCad foundation', () => {
     const targets = bodiesSection.locator('.selection-item');
     await expect(targets).toHaveCount(1);
     await expect(targets.first()).toContainText('Cube');
-    await expect(inspector.getByText('Operation', { exact: true })).toBeVisible();
+    // The panel still speaks about the operation, not about the body just picked.
+    await expect(inspectorTitle(page)).toHaveText(/extrusion/i);
 
     // Selection from the timeline is routed to the picker instead of replacing
     // the selected operation.
     await page.locator('.timeline-op').first().click();
-    await expect(inspector.getByText('Operation', { exact: true })).toBeVisible();
+    await expect(inspectorTitle(page)).toHaveText(/extrusion/i);
 
     // Body rows are read-only outside body picking too.
     await bodiesSection.getByRole('button', { name: 'Finish picking' }).click();

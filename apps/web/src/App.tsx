@@ -13,16 +13,17 @@ import {
 } from './hooks/usePersistence';
 import { useDocumentStore } from './stores/documentStore';
 import { useUiStore } from './stores/uiStore';
+import type { CSSProperties } from 'react';
+import { ComponentConvertDialog } from './ui/ComponentConvertDialog';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ContextMenuHost } from './ui/ContextMenu';
 import { ExportDialogs } from './ui/ExportDialogs';
 import { FloatDock } from './ui/FloatDock';
-import { Inspector } from './ui/Inspector';
 import { LeftPanel } from './ui/LeftPanel';
 import { ModelDeleteDialog } from './ui/ModelDeleteDialog';
 import { ProjectDeleteDialog } from './ui/ProjectDeleteDialog';
 import { ProjectMenu } from './ui/ProjectMenu';
-import { SectionPanel } from './ui/SectionPanel';
+import { RightPanel } from './ui/RightPanel';
 import { AppSkeleton } from './ui/Skeleton';
 import { SketchToolRail } from './ui/SketchToolRail';
 import { Timeline } from './ui/Timeline';
@@ -53,6 +54,7 @@ export default function App() {
   const compactPanels = useUiStore((state) => state.compactPanels);
   const narrow = useNarrowLayout();
   const pinnedPanels = useUiStore((state) => state.pinnedPanels);
+  const dockWidths = useUiStore((state) => state.dockWidths);
   // The inspector carries the parameters of whatever the timeline selected, so
   // that item is its subject: while there is one, its own unfolded state rules
   // over the panel's, and the panel's own state waits underneath for the moment
@@ -94,6 +96,12 @@ export default function App() {
         data-right-dock={rightDockShown ? 'open' : 'closed'}
         data-compact-panels={compactPanels ? 'true' : 'false'}
         data-narrow={narrow ? 'true' : 'false'}
+        style={
+          {
+            '--dock-left-width': `${dockWidths.left}px`,
+            '--dock-right-width': `${dockWidths.right}px`,
+          } as CSSProperties
+        }
       >
         {hydrated ? (
           <>
@@ -110,8 +118,7 @@ export default function App() {
               testId="right"
               subject={subjectItem}
             >
-              <SectionPanel />
-              <Inspector />
+              <RightPanel />
             </FloatDock>
 
             <div className="tool-dock" ref={toolDock}>
@@ -132,6 +139,7 @@ export default function App() {
       <ConfirmDialog />
       <ProjectDeleteDialog />
       <ModelDeleteDialog />
+      <ComponentConvertDialog />
       <ExportDialogs />
     </div>
   );

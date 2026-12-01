@@ -103,6 +103,7 @@ export function useRebuildScene(): void {
         editingFeatureId,
         expressionErrors: Object.keys(resolution?.errors ?? {}),
         drivenSketches: [...(resolution?.drivenSketches ?? [])],
+        components: resolution?.components,
       }),
     [activeModelId, resolution, historyEnd, editingFeatureId],
   );

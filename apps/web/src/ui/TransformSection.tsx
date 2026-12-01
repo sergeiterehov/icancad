@@ -90,7 +90,7 @@ export function TransformSection({ feature }: { feature: TransformFeature }) {
 
   return (
     <>
-      <PanelSection title={t('transform.position')}>
+      <PanelSection title={t('transform.position')} titleAs="label">
         <div className="dimension-row">
           {AXES.map((axis, index) => (
             <ParamField
@@ -111,7 +111,7 @@ export function TransformSection({ feature }: { feature: TransformFeature }) {
         </div>
       </PanelSection>
 
-      <PanelSection title={t('transform.rotation')}>
+      <PanelSection title={t('transform.rotation')} titleAs="label">
         <div className="dimension-row">
           {AXIS_INDEX.map((index) => {
             const axis = AXES[index]!;
@@ -150,7 +150,6 @@ export function TransformSection({ feature }: { feature: TransformFeature }) {
 
       <PickableSection
         title={t('transform.targets')}
-        count={rows.length}
         picking={picking === feature.id}
         onTogglePicking={() => setPicking(picking === feature.id ? null : feature.id)}
         pickLabel={t('transform.pickTargets')}

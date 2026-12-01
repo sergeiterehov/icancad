@@ -4,6 +4,32 @@ import { create } from 'zustand';
 
 export type FormulaStatus = 'idle' | 'loading' | 'ready' | 'error';
 
+/** One component with the values of its parameters filled in. */
+export interface ComponentVariant {
+  model: ResolvedModel;
+  /** Sketches whose constraints are formulas inside this variant. */
+  drivenSketches: string[];
+  /** Operations whose formula could not be evaluated. */
+  errorFeatureIds: string[];
+}
+
+/**
+ * Resolved components of the active part: one variant per distinct set of
+ * parameter values. Nested components are resolved the same way, so a variant
+ * of one component may ask for a variant of another.
+ */
+export interface ComponentVariants {
+  /** Everything the variants were resolved from; a change re-runs the build. */
+  stamp: string;
+  /** Variant key -> the component with its formulas and parameters resolved. */
+  variants: Record<string, ComponentVariant>;
+}
+
+export const NO_COMPONENTS: ComponentVariants = {
+  stamp: '',
+  variants: {},
+};
+
 export interface FormulaResolution {
   /** The document with every formula replaced by its number. */
   model: ResolvedModel;
@@ -15,6 +41,8 @@ export interface FormulaResolution {
   errors: Record<string, Record<string, ExpressionDiagnostic>>;
   /** Sketches whose constraints are formulas; the rebuild solves them again. */
   drivenSketches: ReadonlySet<string>;
+  /** Components of the part, resolved per set of parameter values. */
+  components?: ComponentVariants;
   revision: number;
 }
 
@@ -79,6 +107,11 @@ export const useFormulaStore = create<FormulaState>((set) => ({
 /** The resolved active model, or null while formulas are still being computed. */
 export function resolvedModel(): ResolvedModel | null {
   return useFormulaStore.getState().resolution?.model ?? null;
+}
+
+/** The components the active part uses, resolved per set of parameter values. */
+export function resolvedComponents(): ComponentVariants {
+  return useFormulaStore.getState().resolution?.components ?? NO_COMPONENTS;
 }
 
 /** Features whose formulas could not be evaluated; the rebuild blocks them. */

@@ -2,11 +2,11 @@ import { z } from 'zod';
 import { pruneEmptyGroups } from './groups';
 import { DEFAULT_MESH_UNIT, MESH_UNITS, type Project } from './types';
 
-export const PROJECT_SCHEMA_VERSION = 10;
+export const PROJECT_SCHEMA_VERSION = 12;
 /** Names in version 8 could move with geometry; such refs keep a pose fallback. */
 const LEGACY_SCHEMA_VERSION = 8;
-/** Version 9 is readable as it is; only the version number moves to 10. */
-const PREVIOUS_SCHEMA_VERSION = 9;
+/** Every version this reader still opens. Only the number moves between them. */
+const SUPPORTED_SCHEMA_VERSIONS = [PROJECT_SCHEMA_VERSION, 11, 10, 9, LEGACY_SCHEMA_VERSION];
 
 const vec3 = z.tuple([z.number(), z.number(), z.number()]);
 
@@ -587,6 +587,15 @@ const transformFeature = z.object({
   transform,
 });
 
+const componentInstanceFeature = z.object({
+  ...featureBase,
+  type: z.literal('component'),
+  componentId: z.string().min(1),
+  // An empty record is the component's own defaults; entries override by id.
+  parameters: z.record(z.string().min(1), z.union([param(z.number()), z.string()])).optional(),
+  transform,
+});
+
 // Primitives share `type` and differ by `kind`, so they form their own
 // discriminated union; the rest keep the faster discriminator on `type`.
 export const featureSchema = z.union([
@@ -606,6 +615,7 @@ export const featureSchema = z.union([
     threadFeature,
     deleteBodyFeature,
     transformFeature,
+    componentInstanceFeature,
   ]),
 ]);
 
@@ -654,8 +664,28 @@ const variableSchema = z.object({
   source: z.string(),
 });
 
+const componentParameter = z.object({
+  id: z.string().min(1),
+  // An unnamed parameter is being written: the field is empty in the editor.
+  name: z.string(),
+  title: z.string(),
+  type: z.enum(['number', 'string']),
+  // Written since version 12; an older component reads as millimetres.
+  unit: z.enum(['mm', 'deg', 'none']).optional(),
+  default: z.string(),
+  description: z.string().optional(),
+});
+
+const componentPreset = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  values: z.record(z.string(), z.string()),
+});
+
 const modelSchema = z.object({
-  type: z.literal('model'),
+  // A component is a model with a form, so one shape covers both kinds and a
+  // later assembly joins as another `type` without another schema version.
+  type: z.enum(['model', 'component']),
   id: z.string().min(1),
   name: z.string().min(1),
   features: z.array(featureSchema),
@@ -665,10 +695,11 @@ const modelSchema = z.object({
   historyEnd: z.string().nullable(),
   variables: z.array(variableSchema).default([]),
   groups: z.array(featureGroup).default([]),
+  parameters: z.array(componentParameter).optional(),
+  presets: z.array(componentPreset).optional(),
 });
 
-// A union so assembly can join without another schema version bump.
-const superObjectSchema = z.discriminatedUnion('type', [modelSchema]);
+const superObjectSchema = modelSchema;
 
 export const projectSchema = z
   .object({
@@ -766,11 +797,9 @@ export function parseProject(input: unknown, _options: ParseProjectOptions = {})
   // Version 8 wrote names that could move with geometry. Its references are
   // read with a pose fallback so opening and editing such a project does not
   // lose a fillet or a chamfer; version 9 writes names that do not move.
-  if (
-    version !== PROJECT_SCHEMA_VERSION &&
-    version !== PREVIOUS_SCHEMA_VERSION &&
-    version !== LEGACY_SCHEMA_VERSION
-  ) {
+  // Versions 9 and 10 gain nothing but the number: a document without
+  // components reads as one without parameters or presets.
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
     throw new ProjectFileError(
       'UNSUPPORTED_SCHEMA_VERSION',
       `Unsupported project schema version: ${version}`,
@@ -800,16 +829,29 @@ export function parseProject(input: unknown, _options: ParseProjectOptions = {})
   );
   return {
     ...project,
-    superObjects: project.superObjects.map((superObject) =>
-      pruneEmptyGroups({
+    superObjects: project.superObjects.map((superObject) => {
+      const model = pruneEmptyGroups({
         ...superObject,
         features: superObject.features.map(normalizeFeature),
         bodies: superObject.bodies.map((body) => ({
           ...body,
           kind: importedFeatureIds.has(body.createdBy) ? 'mesh' : (body.kind ?? 'solid'),
         })),
-      }),
-    ),
+      });
+      if (model.type === 'component') {
+        return {
+          ...model,
+          parameters: (model.parameters ?? []).map((parameter) => ({
+            ...parameter,
+            unit: parameter.unit ?? (parameter.type === 'number' ? 'mm' : 'none'),
+          })),
+          presets: model.presets ?? [],
+        };
+      }
+      // Only a component has a form; a model never carries an empty one.
+      const { parameters: _parameters, presets: _presets, ...plain } = model;
+      return plain;
+    }),
   };
 }
 

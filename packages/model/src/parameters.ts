@@ -162,6 +162,15 @@ export function featureParameterSpecs(feature: Feature): ParameterSpec[] {
     }
     case 'transform':
       return transformSpecs();
+    case 'component': {
+      const params: ParameterSpec[] = [...transformSpecs()];
+      for (const [id, value] of Object.entries(feature.parameters ?? {})) {
+        if (typeof value === 'number' || isFormula(value)) {
+          params.push({ path: `parameters.${id}`, kind: 'number' });
+        }
+      }
+      return params;
+    }
     case 'boolean':
     case 'delete-body':
       return [];
