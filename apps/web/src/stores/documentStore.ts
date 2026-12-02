@@ -13,6 +13,7 @@ import {
   componentUsage,
   defaultRevolve,
   dependentFeaturesOf,
+  duplicateSuperObject,
   objectName,
   objectVisible,
   publishedObjects,
@@ -165,6 +166,12 @@ interface DocumentState {
    * empty: the user asked for that plane, so it is not a stray tool.
    */
   keepFreshSketch: () => void;
+  /**
+   * Marks an operation a tool has just created as still unconfigured. Placing
+   * it — the plane of a sketch, say — is part of creating it on a face or a
+   * datum, so an empty sketch left right away goes back off the timeline.
+   */
+  markFreshFeature: (featureId: string) => void;
   setSaveState: (state: SaveState) => void;
   addPrimitive: (name: string, kind: PrimitiveKind) => string | null;
   addPrimitiveBox: (name: string) => void;
@@ -279,6 +286,11 @@ interface DocumentState {
   addModel: (name: string) => string | null;
   /** Adds an empty component and makes it active. */
   addComponent: (name: string) => string | null;
+  /**
+   * Copies a super-object with fresh ids inside it and makes the copy active;
+   * returns its id, or null when it failed.
+   */
+  duplicateModel: (modelId: string) => string | null;
   /**
    * Turns a model into a component and leaves an instance of it in a new model,
    * which becomes the part the user edits.
@@ -1264,6 +1276,15 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     if (!fresh) return;
     const feature = activeModel(state.project).features.find((candidate) => candidate.id === fresh);
     if (feature?.type === 'sketch') set({ freshFeatureId: null });
+  },
+
+  markFreshFeature: (featureId) => {
+    const state = get();
+    if (state.editingFeatureId !== featureId) return;
+    const feature = activeModel(state.project).features.find(
+      (candidate) => candidate.id === featureId,
+    );
+    if (feature) set({ freshFeatureId: featureId });
   },
 
   setSaveState: (saveState) => set({ saveState }),
@@ -2664,8 +2685,27 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     return component.id;
   },
 
-  convertModelToComponent: (modelId, componentPrefix) => {
+  duplicateModel: (modelId) => {
     get().endFeatureEdit();
+    const state = get();
+    const source = state.project.superObjects.find((superObject) => superObject.id === modelId);
+    if (!source) return null;
+    const copy = duplicateSuperObject(source);
+    const name = nextModelName(state.project, `${source.name} ${i18n.t('model.copySuffix')}`);
+    const model = { ...copy, name } as typeof source;
+    if (!state.apply({ type: 'model/add', model }, { type: 'model/activate', modelId: model.id })) {
+      return null;
+    }
+    const ui = useUiStore.getState();
+    ui.endPicking();
+    ui.setActiveSketch(null);
+    ui.setTimelineGroup(null);
+    useKernelStore.getState().clearScene();
+    set({ selection: [], editingFeatureId: null, freshFeatureId: null, applyGesture: null });
+    return model.id;
+  },
+
+  convertModelToComponent: (modelId, componentPrefix) => {    get().endFeatureEdit();
     const state = get();
     const source = state.project.superObjects.find((superObject) => superObject.id === modelId);
     if (!source) return false;

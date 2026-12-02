@@ -228,6 +228,12 @@ export function Segmented({
   const row = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const folded = useRef(false);
+  // The very first fold is the row's arrival, not a change of what it shows:
+  // it lands in its folded shape instead of morphing into it.
+  const arrived = useRef(false);
+  // No morph of any kind before the row has painted once: a control that has
+  // just appeared sets its first layout without animating into it.
+  const settled = useRef(false);
   const layout = useRef<RowLayout | null>(null);
   const shown = useRef<string | null>(null);
   const running = useRef<Animation[]>([]);
@@ -253,6 +259,8 @@ export function Segmented({
       element.dataset.measure = 'true';
       const fits = element.scrollWidth <= element.clientWidth + 1;
       delete element.dataset.measure;
+      const first = !arrived.current;
+      arrived.current = true;
       if (folded.current === !fits) {
         // A resize moves the tabs without a render, so the snapshot the next
         // morph starts from would go stale. Refresh it unless a morph of its
@@ -260,10 +268,18 @@ export function Segmented({
         if (fromResize && !moving()) layout.current = rowLayout(element);
         return;
       }
+      stop();
+      // The row's first appearance settles straight into its folded shape: there
+      // is nothing it is morphing from, so no snapshot is taken for the morph
+      // that a first fold would otherwise play.
+      if (first) {
+        folded.current = !fits;
+        setCollapsed(!fits);
+        return;
+      }
       // Folding changes the layout in this very pass: remember where the slots
       // sit at this width, so the morph starts from the squeezed row instead of
       // from the layout of the previous render.
-      stop();
       layout.current = rowLayout(element);
       folded.current = !fits;
       setCollapsed(!fits);
@@ -285,6 +301,16 @@ export function Segmented({
     return () => observer.disconnect();
   }, [measure]);
 
+  // The row settles one frame after it appears: its first layout, folded or
+  // not, is written without a transition.
+  useEffect(() => {
+    settled.current = false;
+    const id = requestAnimationFrame(() => {
+      settled.current = true;
+    });
+    return () => cancelAnimationFrame(id);
+  }, []);
+
   // Morph the row from where its slots were to where they are. The widths add
   // up to the container, so freezing the flex sharing while they animate cannot
   // leave a gap; the labels are clipped by their own max-width at the same
@@ -304,6 +330,9 @@ export function Segmented({
     const next = rowLayout(element);
     const previous = layout.current;
     layout.current = next;
+    // The first paint of a control that has just appeared is its placement, not
+    // a move: it lands where it belongs instead of morphing into place.
+    if (!settled.current) return;
     // A resize is already a continuous movement, and two different sets of tabs
     // have nothing to move between.
     if (!previous || reducedMotion()) return;

@@ -360,33 +360,15 @@ test('a component turns back into a model after a confirmation', async ({ page }
   await expect(page.locator('.context-menu-heading')).toHaveCount(0);
 });
 
-/** The right dock may have tucked away; a field in it needs it open and kept. */
-async function openRightDock(page: Page) {
-  const dock = page.locator('.dock-right');
-  if ((await dock.getAttribute('data-open')) === 'true') return;
-  // A hover only lends the panel: the tests that follow need it to stay while
-  // the pointer is busy elsewhere.
-  await page.evaluate(async () => {
-    const uiUrl = performance
-      .getEntriesByType('resource')
-      .map((entry) => entry.name)
-      .find((name) => name.includes('/src/stores/uiStore.ts'));
-    const ui = await import(uiUrl ?? '/src/stores/uiStore.ts');
-    ui.useUiStore.getState().setPinnedPanels(true);
-    ui.useUiStore.getState().setRightDockOpen(true);
-  });
-  await expect(dock).toHaveAttribute('data-open', 'true');
-}
-
 test('the settings tabs follow what is on screen', async ({ page }) => {
   await openApp(page);
   await waitForKernelIdle(page);
 
   const tabs = page.getByTestId('right-panel-tabs');
-  // Two tabs are fixtures — the super-object and the sections — and they are
-  // named after what they configure, not after the project on screen.
+  // The tabs are named after what they configure, not after the project on
+  // screen, and the sections of the view are not one of them.
   await expect(tabs.getByRole('button', { name: 'Model', exact: true })).toBeVisible();
-  await expect(tabs.getByRole('button', { name: 'Sections' })).toBeVisible();
+  await expect(tabs.getByRole('button', { name: 'Sections' })).toHaveCount(0);
   await expect(tabs.getByRole('button', { name: 'Project', exact: true })).toBeVisible();
 
   // Selecting an operation adds its tab and opens it: the user picked it to work
@@ -399,12 +381,4 @@ test('the settings tabs follow what is on screen', async ({ page }) => {
   );
   await expect(page.getByTestId('inspector')).toBeVisible();
 
-  // The sections open from the switch in their own header.
-  await openRightDock(page);
-  await tabs.getByRole('button', { name: 'Sections' }).click();
-  const sectionSwitch = page.getByTestId('section-panel').getByRole('switch', { name: 'Sections' });
-  await expect(sectionSwitch).toHaveAttribute('aria-checked', 'true');
-  await sectionSwitch.click();
-  await expect(sectionSwitch).toHaveAttribute('aria-checked', 'false');
-  await expect(page.locator('.section-plane')).toHaveCount(0);
 });

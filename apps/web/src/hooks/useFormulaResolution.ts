@@ -23,6 +23,7 @@ import { getFormulaEngine } from '../formula/client';
 import { useDocumentStore } from '../stores/documentStore';
 import {
   useFormulaStore,
+  type ComponentSource,
   type ComponentVariant,
   type FormulaResolution,
 } from '../stores/formulaStore';
@@ -284,9 +285,27 @@ export function useFormulaResolution(): void {
   }, [project.variables, active, preset]);
   const expressions = useMemo(() => expressionsOf(active), [active]);
   const components = useMemo(() => projectComponents(project), [project.superObjects]);
+  // A component is not an operation of this part, so its edits reach the build
+  // through the stamp alone. Keeping the stamp per component lets the rebuild
+  // start in front of the first instance of what changed.
+  const componentSources = useMemo(() => {
+    const sources: Record<string, ComponentSource> = {};
+    for (const component of components) {
+      sources[component.id] = {
+        fingerprint: componentFingerprint(component),
+        uses: component.features
+          .filter((feature) => feature.type === 'component')
+          .map((feature) => feature.componentId),
+      };
+    }
+    return sources;
+  }, [components]);
   const componentStamp = useMemo(
-    () => components.map((component) => componentFingerprint(component)).join('|'),
-    [components],
+    () =>
+      Object.entries(componentSources)
+        .map(([id, source]) => `${id}=${source.fingerprint}`)
+        .join('|'),
+    [componentSources],
   );
 
   // The resolved model is the document with formulas replaced, so a literal
@@ -361,7 +380,7 @@ export function useFormulaResolution(): void {
           variableErrors: pass.variableErrors,
           errors: pass.errors,
           drivenSketches: pass.drivenSketches,
-          components: { stamp: componentStamp, variants },
+          components: { stamp: componentStamp, variants, sources: componentSources },
           revision: (useFormulaStore.getState().resolution?.revision ?? 0) + 1,
         };
         useFormulaStore.getState().setResolution(resolution);
@@ -402,5 +421,15 @@ export function useFormulaResolution(): void {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [inputKey, sourceKey, status, active, variables, expressions, components, componentStamp]);
+  }, [
+    inputKey,
+    sourceKey,
+    status,
+    active,
+    variables,
+    expressions,
+    components,
+    componentSources,
+    componentStamp,
+  ]);
 }

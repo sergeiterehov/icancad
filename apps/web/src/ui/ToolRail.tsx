@@ -13,11 +13,9 @@ import {
   Torus,
   Component as ComponentIcon,
   LayersArrowUp,
-  Hexagon,
   Pill,
   Pyramid,
   Shapes,
-  Square,
   SquareStack,
 } from 'lucide-react';
 import type { MouseEvent } from 'react';
@@ -28,7 +26,6 @@ import { edgeTreatmentTargetFromSelection } from '../quick/edgeTreatment';
 import { extrudeInputFromSelection } from '../quick/extrude';
 import { shellInputFromSelection } from '../quick/shell';
 import { threadInputFromSelection } from '../quick/thread';
-import { sketchPlaneFromSelection } from '../sketch/facePlane';
 import { startSketchOnFace } from '../sketch/startSketchOnFace';
 import { useDocumentStore } from '../stores/documentStore';
 import { useKernelStore } from '../stores/kernelStore';
@@ -41,8 +38,7 @@ import { ShellIcon, SketchIcon, ThreadIcon } from './featureIcons';
 export function ToolRail() {
   const { t } = useTranslation();
   const activeSketchId = useUiStore((state) => state.activeSketchId);
-  const setActiveSketch = useUiStore((state) => state.setActiveSketch);
-  const addSketch = useDocumentStore((state) => state.addSketch);
+  const pickingSketchPlane = useUiStore((state) => state.pickingSketchPlane);
   const addExtrude = useDocumentStore((state) => state.addExtrude);
   const addEdgeTreatment = useDocumentStore((state) => state.addEdgeTreatment);
   const addShell = useDocumentStore((state) => state.addShell);
@@ -57,36 +53,11 @@ export function ToolRail() {
   // component that already holds it. It stays in the list with the reason, so
   // the menu does not silently lose an entry the user expects to find.
   const components = projectComponents(project);
-  const openSketchMenu = (event: MouseEvent<HTMLButtonElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const sideHint = { XY: 'sideTop', XZ: 'sideFront', YZ: 'sideRight' } as const;
-    toggleContextMenu('sketch-menu', rect.left, rect.bottom + 6, [
-      {
-        id: 'face',
-        label: t('sketch.chooseFace'),
-        icon: <Hexagon size={14} />,
-        onSelect: () => {
-          // The new sketch takes over the selection, so read the selected face
-          // first: it becomes the plane without another pick.
-          const plane = sketchPlaneFromSelection(
-            useDocumentStore.getState().selection,
-            useKernelStore.getState().meshes,
-          );
-          startSketchOnFace(plane, t('features.sketch'));
-        },
-      },
-      ...(['XY', 'XZ', 'YZ'] as const).map((plane) => ({
-        id: plane,
-        label: t(`sketch.${sideHint[plane]}`),
-        hint: plane,
-        ariaLabel: `${t(`sketch.${sideHint[plane]}`)} · ${t(`sketch.plane${plane}`)}`,
-        icon: <Square size={14} />,
-        onSelect: () => {
-          const sketchId = addSketch(t('features.sketch'), plane);
-          if (sketchId) setActiveSketch(sketchId);
-        },
-      })),
-    ]);
+  // A press makes the sketch and hands the plane to the 3D view: a face of the
+  // model or one of the three squares at the origin. The editor opens only once
+  // that plane is chosen.
+  const beginSketch = () => {
+    startSketchOnFace(null, t('features.sketch'));
   };
 
   const openPrimitiveMenu = (event: MouseEvent<HTMLButtonElement>) => {
@@ -176,9 +147,8 @@ export function ToolRail() {
           the result (ADR 0030). */}
       <IconButton
         label={t('tools.sketch')}
-        active={Boolean(activeSketchId)}
-        data-menu-trigger="sketch-menu"
-        onClick={openSketchMenu}
+        active={Boolean(activeSketchId) || Boolean(pickingSketchPlane)}
+        onClick={beginSketch}
       >
         <SketchIcon size={17} />
       </IconButton>

@@ -98,6 +98,9 @@ export function FloatDock({
   // so a focus that leaves the panel knows where the hand is.
   const dockRef = useRef<HTMLDivElement | null>(null);
   const pointerInside = useRef(false);
+  // A width drag owns the pointer: the panel must not tuck away while the hand
+  // is still working its edge.
+  const resizing = useRef(false);
   // The subject's own state, unfolded by default. It does not outlive the
   // subject: the next one arrives unfolded as well.
   const [subjectOpen, setSubjectOpen] = useState(true);
@@ -127,15 +130,20 @@ export function FloatDock({
   }, []);
   const grabEdge = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
+    cancelHide();
     const start = event.clientX;
     const from = width;
     const target = event.currentTarget;
+    resizing.current = true;
+    target.dataset.dragging = 'true';
     target.setPointerCapture(event.pointerId);
     const move = (moveEvent: PointerEvent) => {
       const delta = (side === 'right' ? -1 : 1) * (moveEvent.clientX - start);
       setDockWidth(side, from + delta);
     };
     const end = () => {
+      resizing.current = false;
+      delete target.dataset.dragging;
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', end);
     };
@@ -187,6 +195,7 @@ export function FloatDock({
     cancelHide();
     hideTimer.current = window.setTimeout(() => {
       hideTimer.current = null;
+      if (resizing.current) return;
       if (holdsTypingForm(dockRef.current)) return;
       if (
         closesOnLeave(
@@ -265,6 +274,7 @@ export function FloatDock({
       }}
       onPointerLeave={() => {
         pointerInside.current = false;
+        if (resizing.current) return;
         // A menu opened from the panel is drawn over the scene, so it counts as
         // still being at the panel rather than having left it.
         if (closesOnLeave(hand, held, useContextMenuStore.getState().menu !== null, pinnedPanels)) {

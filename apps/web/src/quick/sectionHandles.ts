@@ -11,9 +11,14 @@ import { useDocumentStore } from '../stores/documentStore';
 import { snapAngle, snapLength } from './handleDrag';
 import type { OperationHandle, OperationHandleDrag } from './operationHandles';
 
-/** The rings ride outside the offset arrow, so the two never fight for the pointer. */
-const RING_RADIUS_PX = 108;
-const OFFSET_ARROW_PX = 72;
+/**
+ * The rings ride outside the offset arrow, so the two never fight for the
+ * pointer; the square of the resting grip frames them both.
+ */
+const RING_RADIUS_PX = 76;
+const OFFSET_ARROW_PX = 36;
+/** Reach of the dot in the middle of the square that frames a section's grips. */
+const HUB_HIT_PX = 10;
 
 type SectionDragTarget = { kind: 'offset'; inverted: boolean } | { kind: 'rotation'; axis: Vec3 };
 
@@ -98,18 +103,23 @@ function beginSectionDrag(
 }
 
 /**
- * Handles of the section planes: one arrow along each normal that slides the cut,
- * and two rings that tilt the plane about its own middle. A plane still waiting
- * for its face has no place to draw them, and a hidden plane cuts nothing.
+ * Handles of the section planes. Each plane keeps a resting grip — a dashed
+ * square with a dot in the middle — and the grips themselves, one arrow along
+ * the normal that slides the cut and two rings that tilt the plane, appear only
+ * while the pointer is at that plane. A hidden plane cuts nothing and carries
+ * nothing.
  */
 export function sectionHandles(input: {
   planes: readonly SectionPlane[];
   meshes: Record<string, TessellationResult>;
   offsetLabel: string;
   rotateLabel: string;
+  /** The plane whose grips are out, if any. */
+  expanded: string | null;
 }): OperationHandle[] {
   const handles: OperationHandle[] = [];
   for (const plane of input.planes) {
+    // A plane still waiting for its face has no pose of its own to grip.
     if (!plane.visible || plane.face === null) continue;
     const resolved = resolveSectionPlane(plane, input.meshes);
     const origin: Vec3 = [
@@ -118,13 +128,32 @@ export function sectionHandles(input: {
       resolved.origin[2] + resolved.normal[2] * resolved.offset,
     ];
     handles.push({
+      id: `section:${plane.id}:hub`,
+      origin,
+      direction: resolved.normal,
+      value: 0,
+      enabled: true,
+      kind: 'hub',
+      tone: 'muted',
+      tooltip: '',
+      hitPx: HUB_HIT_PX,
+      keepOpenPx: RING_RADIUS_PX,
+      // The dot itself opens the grips; dragging them is the arrow's business.
+      beginDrag: () => ({ op: null, kind: null, value: 0, update() {}, end() {}, cancel() {} }),
+    });
+    if (input.expanded !== plane.id) continue;
+    handles.push({
       id: `section:${plane.id}:offset`,
       origin,
       direction: resolved.normal,
       value: resolved.offset,
       enabled: true,
       thickness: 1,
+      tone: 'muted',
       fixedLengthPx: OFFSET_ARROW_PX,
+      // The cut runs along the normal either way, so the arrow does not turn
+      // around when the offset goes negative.
+      keepDirection: true,
       tooltip: input.offsetLabel,
       beginDrag: () =>
         beginSectionDrag(
@@ -146,6 +175,7 @@ export function sectionHandles(input: {
         value: 0,
         enabled: true,
         thickness: 1.2,
+        tone: 'muted',
         tooltip: input.rotateLabel,
         arc: {
           axis: ring.axis,

@@ -128,6 +128,37 @@ describe('discarding an operation that was never configured', () => {
     expect(feature(id)).toBeDefined();
   });
 
+  it('takes a sketch back when the plane a tool waited for is picked and it is left', () => {
+    const id = useDocumentStore.getState().addSketchOnFace('Sketch')!;
+    const current = feature(id);
+    if (current?.type !== 'sketch') throw new Error('expected a sketch');
+    // Picking the face replaces the plane, which on its own says the placement
+    // was chosen; the tool was only waiting for it, so the sketch is still fresh.
+    useDocumentStore.getState().apply({
+      type: 'feature/replace',
+      feature: {
+        ...current,
+        plane: {
+          type: 'face',
+          bodyId: 'a',
+          name: 'fixture/+z',
+          offset: 0,
+          frame: {
+            origin: [0, 0, 10],
+            xAxis: [1, 0, 0],
+            yAxis: [0, 1, 0],
+            normal: [0, 0, 1],
+          },
+        },
+      },
+    });
+    useDocumentStore.getState().markFreshFeature(id);
+    useUiStore.setState({ activeSketchId: id });
+    useUiStore.setState({ activeSketchId: null });
+    useDocumentStore.getState().endFeatureEdit();
+    expect(feature(id)).toBeUndefined();
+  });
+
   it('keeps a sketch once a curve is in it', () => {
     const id = useDocumentStore.getState().addSketch('Sketch', 'XY')!;
     useUiStore.setState({ activeSketchId: id });

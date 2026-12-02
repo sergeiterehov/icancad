@@ -52,6 +52,8 @@ export function featureOfPick(pick: ScenePick, owners: PickOwners, project: Mode
     case 'sketch-edge':
       // A region or a curve of a sketch belongs to the sketch operation itself.
       return knownFeature(project, pick.sketchId);
+    case 'sketch-plane':
+      return null;
   }
 }
 

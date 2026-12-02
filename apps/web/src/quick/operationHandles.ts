@@ -94,9 +94,9 @@ export interface OperationHandle {
   trail?: Vec3[];
   /**
    * A move grip is a circle, a scale grip a yellow square, a stepped grip a
-   * ball; every other handle is an arrow.
+   * ball, a section's resting place a framed dot; every other handle is an arrow.
    */
-  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring';
+  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring' | 'hub';
   /** Present on a ring: the circle it traces on the surface of a cylinder. */
   ring?: { center: Vec3; axis: Vec3; radius: number };
   /** Translation arrows and rotation rings take the colour of their world axis. */
@@ -111,6 +111,17 @@ export interface OperationHandle {
   guide?: boolean;
   /** Screen distance the arrow stops short of its value, for a grip beside it. */
   endGapPx?: number;
+  /** A secondary handle is grey; the default is the accent blue. */
+  tone?: 'accent' | 'muted';
+  /**
+   * Draws the arrow on the side its axis points to even at a negative value, so
+   * the section's arrow keeps showing the way the cut runs.
+   */
+  keepDirection?: boolean;
+  /** A hub takes the pointer within this many pixels of its dot. */
+  hitPx?: number;
+  /** A hub keeps its grips alive within this radius, measured in screen pixels. */
+  keepOpenPx?: number;
   beginDrag(): OperationHandleDrag;
 }
 

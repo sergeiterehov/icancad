@@ -38,6 +38,8 @@ export interface SceneSketch {
   /** Geometry under the pointer while selecting. */
   hoverIds: string[];
   active: boolean;
+  /** A hidden sketch drawn translucent because it is selected. */
+  ghost?: boolean;
   /** Draws over the bodies: the sketch is edited, selected, or its operation is. */
   onTop: boolean;
   /** Geometry the current tool cannot take: drawn grey and faded. */
@@ -55,8 +57,9 @@ export interface ViewportCamera {
 
 /** What a click in the viewport landed on. */
 export type ScenePick =
-  | { kind: 'body'; id: string }
-  | { kind: 'mesh'; id: string }
+  | { kind: 'body'; id: string; sectionPlaneId?: string }
+  | { kind: 'mesh'; id: string; sectionPlaneId?: string }
+  | { kind: 'sketch-plane'; plane: 'XY' | 'XZ' | 'YZ' }
   | { kind: 'face'; sketchId: string; faceId: string }
   | {
       kind: 'body-face';
@@ -130,13 +133,16 @@ export interface SceneHandle {
   trail?: [number, number, number][];
   /**
    * A move grip is a circle, a scale grip a yellow square, a stepped grip a
-   * ball, a reference a dashed ring; every other handle is an arrow.
+   * ball, a reference a dashed ring, a section's resting place a framed dot;
+   * every other handle is an arrow.
    */
-  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring';
+  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring' | 'hub';
   /** Present on a ring: the circle it traces on the surface of a cylinder. */
   ring?: { center: [number, number, number]; axis: [number, number, number]; radius: number };
   /** Translation arrows take the colour of their world axis. */
   axis?: 'x' | 'y' | 'z';
+  /** A secondary handle is grey; the default is the accent blue. */
+  tone?: 'accent' | 'muted';
   /** A short translation arrow keeps its screen length instead of a model size. */
   fixedLengthPx?: number;
   /** A ball rides a dashed guide to its value; false leaves it bare. */
@@ -150,6 +156,18 @@ export interface SceneHandle {
    * same point (a ball on the dial) keeps its outline clear.
    */
   endGapPx?: number;
+  /**
+   * Draws the grip on the side its axis points to even at a negative value: a
+   * section's arrow marks the way its cut runs, not the sign of the number.
+   */
+  keepDirection?: boolean;
+  /** A hub takes the pointer within this many pixels of its dot. */
+  hitPx?: number;
+  /**
+   * A hub keeps its handle group alive within this radius: a section's grips
+   * stay out while the pointer travels between its grips and go once it leaves.
+   */
+  keepOpenPx?: number;
 }
 
 /** Where a handle is on screen, for the drag chip and for tests. */
@@ -161,7 +179,7 @@ export interface SceneHandleScreen {
   tipY: number;
   value: number;
   enabled: boolean;
-  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring';
+  kind?: 'arrow' | 'move' | 'ball' | 'square' | 'ring' | 'hub';
 }
 
 /** A preview ghost as the scene draws it; exposed for tests and diagnostics. */

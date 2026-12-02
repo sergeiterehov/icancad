@@ -170,7 +170,7 @@ button:disabled {
    live without it: the project name and the rule before it first, then the
    product name, and last the mark, which never gives way. */
 .project-anchor[data-squeeze] .project-separator,
-.project-anchor[data-squeeze] .project-name,
+.project-anchor[data-squeeze] .project-name-field,
 .project-anchor[data-squeeze='2'] .brand-name {
   display: none;
 }
@@ -498,8 +498,9 @@ button:disabled {
   gap: 2px;
   /* The row hangs a little below the edge: the gap above a tab is the gap the
      panel keeps between the tabs and its first field. */
-  padding: 10px 8px 4px;
+  padding: 12px 8px 6px;
   overflow: hidden;
+  gap: 4px;
 }
 
 .dock-tabs-end {
@@ -514,15 +515,15 @@ button:disabled {
   flex: 0 0 auto;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  height: 26px;
   min-width: 0;
-  padding: 0 8px;
+  padding: 0 6px;
   border: none;
   border-radius: 5px;
   background: transparent;
   color: var(--text-faint);
   font: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -556,25 +557,37 @@ button:disabled {
 }
 
 /* The inner edge of a dock is a grip: a form is the user's room, so its width
-   follows the hand. It stays invisible until the pointer finds it. */
+   follows the hand. The dock itself is a zero-width anchor at the screen edge,
+   so the grip is placed against the panel's inner edge from the dock width. */
 .dock-resize {
   position: absolute;
   top: 12px;
   bottom: 12px;
-  width: 10px;
-  z-index: 2;
+  width: 12px;
+  z-index: 5;
   cursor: col-resize;
   touch-action: none;
+  /* The dock is a pass-through anchor; the grip has to opt back into the hand. */
+  pointer-events: auto;
 }
 
 .dock-left .dock-resize {
-  right: -5px;
+  left: calc(var(--dock-gap) + var(--dock-left-width) - 6px);
+  right: auto;
 }
 
 .dock-right .dock-resize {
-  left: -5px;
+  right: calc(var(--dock-gap) + var(--dock-right-width) - 6px);
+  left: auto;
 }
 
+/* A closed panel is translated off screen; its edge is not there to grab. */
+.dock[data-open='false'] .dock-resize {
+  display: none;
+}
+
+/* The grip itself stays transparent so its position never fights the panel's
+   border while the panel slides; the accent appears only under the hand. */
 .dock-resize::after {
   content: '';
   position: absolute;
@@ -585,16 +598,25 @@ button:disabled {
   margin-left: -1px;
   border-radius: 1px;
   background: transparent;
-  transition: background 0.15s ease;
+  transition:
+    background 0.15s ease,
+    width 0.15s ease;
 }
 
 .dock-resize:hover::after,
+.dock-resize:active::after,
 .dock-resize:focus-visible::after {
+  width: 3px;
+  margin-left: -1.5px;
   background: var(--accent);
 }
 
 .dock-resize:focus-visible {
   outline: none;
+}
+
+.dock-resize[dragging='true']::after {
+  background: var(--accent);
 }
 
 /* The form of a component: a table with a header over its columns. */
@@ -789,16 +811,39 @@ button:disabled {
   box-shadow: 0 2px 8px rgba(53, 87, 214, 0.4);
 }
 
+.project-name-field {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  max-width: 260px;
+}
+
+/* Off-screen measuring twin: it carries the same text in the same font, so the
+   input around it can be exactly as wide as the name it shows. */
+.project-name-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  white-space: pre;
+  pointer-events: none;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+}
+
 .project-name {
-  width: 190px;
+  width: auto;
   min-width: 70px;
-  flex: 0 1 190px;
+  max-width: 260px;
+  flex: 0 0 auto;
   height: 30px;
   padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
   color: var(--text);
+  font-family: inherit;
   font-size: 13px;
   font-weight: 400;
 }
@@ -868,8 +913,8 @@ button:disabled {
 }
 
 .select {
-  height: 28px;
-  padding: 0 30px 0 8px;
+  height: 30px;
+  padding: 0 30px 0 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background-color: var(--panel-2);
@@ -911,12 +956,12 @@ button:disabled {
 }
 
 .panel-header {
-  flex: 0 0 34px;
+  flex: 0 0 38px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 8px;
+  padding: 0 14px;
 }
 
 /* The heading takes the room left by the actions, which keeps every action at
@@ -945,18 +990,18 @@ button:disabled {
 }
 
 .panel-section {
-  padding: 6px 8px 3px;
+  padding: 12px 14px 6px;
 }
 
 .inspector-field {
-  padding: 8px 8px 3px;
+  padding: 14px 14px 6px;
 }
 
 .inspector-actions {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px 12px;
+  padding: 2px 14px 12px;
 }
 
 .inspector-actions .btn {
@@ -981,17 +1026,12 @@ button:disabled {
 /* Keep the rule clear of the content right above it. */
 .panel-section:has(+ .panel-section-divided),
 .inspector-field:has(+ .panel-section-divided) {
-  padding-bottom: 12px;
+  padding-bottom: 16px;
 }
 
-/* A section with nothing to list is its heading and its action alone: even
-   insets keep the heading from sitting low in an empty box. */
-.panel-section:has(> .panel-section-header:only-child) {
-  padding-top: 6px;
-  padding-bottom: 6px;
-}
-
-/* A section whose switch is off has no body: the header is the whole content. */
+/* A section whose switch is off has no body: the header is the whole content.
+   Its top padding stays the same as a filled section's, so turning the switch
+   on does not jump the header down by a few pixels. */
 .panel-section:has(> .panel-section-header:only-child) > .panel-section-header {
   margin-bottom: 0;
 }
@@ -1000,7 +1040,7 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
 
 /* A heading over labels: the same small capitals, but carried heavier so a block
@@ -1009,11 +1049,11 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.01em;
   text-transform: none;
-  color: var(--text-dim);
+  color: var(--text);
 }
 
 .panel-section-icon {
@@ -1051,8 +1091,8 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 34px;
-  padding: 0 8px;
+  height: 38px;
+  padding: 0 10px;
 }
 
 .disclosure-toggle {
@@ -1089,15 +1129,15 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 4px 0;
+  padding: 6px 0;
 }
 
 .model-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 7px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
   color: var(--text-dim);
   user-select: none;
 }
@@ -1121,9 +1161,9 @@ button:disabled {
 .tree-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 7px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
   color: var(--text-dim);
   user-select: none;
 }
@@ -1268,8 +1308,8 @@ html[data-pointer='finger'] .tree-row .tree-eye {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-bottom: 9px;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 
 .field:last-child {
@@ -1277,22 +1317,22 @@ html[data-pointer='finger'] .tree-row .tree-eye {
 }
 
 .field-label {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 400;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.01em;
   text-transform: none;
   color: var(--text-faint);
 }
 
 .input {
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  height: 30px;
+  padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel-2);
   color: var(--text);
-  font-size: 12px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1351,8 +1391,8 @@ html[data-pointer='finger'] .tree-row .tree-eye {
   align-items: center;
   gap: 7px;
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  height: 30px;
+  padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel-2);
@@ -1442,8 +1482,8 @@ html[data-pointer='finger'] .tree-row .tree-eye {
 }
 
 .btn {
-  height: 28px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1502,8 +1542,8 @@ html[data-pointer='finger'] .tree-row .tree-eye {
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  padding: 3px 0;
-  font-size: 11px;
+  padding: 5px 0;
+  font-size: 11.5px;
   color: var(--text-dim);
 }
 
@@ -2614,20 +2654,22 @@ html[data-pointer='finger'] .tree-row .tree-eye {
   color: #ef4444;
 }
 
+/* A list is full-bleed: its highlight runs from panel border to panel border,
+   while its content keeps the same left edge as the labels above it. */
 .selection-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin: 0 -4px;
+  gap: 1px;
+  margin: 0 -14px;
 }
 
 .selection-item {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 26px;
-  padding: 0 4px;
-  border-radius: 5px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 0;
   color: var(--text-dim);
 }
 
@@ -2893,6 +2935,10 @@ button.selection-item.sketch-entity-row[data-active='true'] {
   color: var(--text);
 }
 
+.context-menu-action[data-active='true'] {
+  color: var(--accent);
+}
+
 .context-menu-action.danger:hover {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger);
@@ -2939,7 +2985,7 @@ button.selection-item.sketch-entity-row[data-active='true'] {
 .control-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 /* One direction of an array: its kind, its step and its axis. Directions are a

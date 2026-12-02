@@ -28,10 +28,31 @@ export type ContextMenuItem =
       /** Keeps the menu open, so a checked item can be switched again at once. */
       keepOpen?: boolean;
       /**
+       * What the item is about, shown while the pointer is on it: a row that
+       * names a place in the view lights that place up before it is chosen.
+       */
+      onHover?: () => void;
+      /** Takes the preview of the row away when the pointer leaves it. */
+      onLeave?: () => void;
+      /**
        * A trailing icon action on the row, such as renaming an entry. It is a
        * plain icon button unless it destroys something, which says so.
        */
       action?: { label: string; icon: ReactNode; onSelect: () => void; danger?: boolean };
+      /**
+       * Several trailing icon actions on one row, such as flipping and removing
+       * a section. The row itself keeps its own click.
+       */
+      actions?: Array<{
+        label: string;
+        icon: ReactNode;
+        onSelect: () => void;
+        danger?: boolean;
+        /** Keeps the menu open after the action, like a switch. */
+        keepOpen?: boolean;
+        /** The action's state is on, for example a flipped section. */
+        active?: boolean;
+      }>;
       onSelect: () => void;
     }
   | {
@@ -191,7 +212,12 @@ function MenuButton({ item, onSelect }: { item: MenuActionItem; onSelect: () => 
       aria-label={item.ariaLabel}
       disabled={item.disabled}
       data-menu-id={item.id}
+      title={item.disabled && typeof item.hint === 'string' ? item.hint : undefined}
       className={clsx('context-menu-item', item.danger && 'danger')}
+      onPointerEnter={item.onHover}
+      onPointerLeave={item.onLeave}
+      onFocus={item.onHover}
+      onBlur={item.onLeave}
       onClick={() => {
         // A checked item is switched over and over, so its menu stays open.
         if (!item.keepOpen) close();
@@ -219,25 +245,32 @@ function MenuButton({ item, onSelect }: { item: MenuActionItem; onSelect: () => 
   ) : (
     button
   );
-  if (!item.action) return entry;
-  const action = item.action;
+  const actions = item.actions ?? (item.action ? [{ ...item.action }] : []);
+  if (actions.length === 0) return entry;
   return (
     <div className="context-menu-entry">
       {entry}
-      <Tooltip content={action.label} className="context-menu-action-tip">
-        <button
-          type="button"
-          aria-label={action.label}
-          className={clsx('context-menu-action', action.danger && 'danger')}
-          onClick={(event) => {
-            event.stopPropagation();
-            close();
-            action.onSelect();
-          }}
+      {actions.map((action, index) => (
+        <Tooltip
+          key={`${action.label}-${index}`}
+          content={action.label}
+          className="context-menu-action-tip"
         >
-          {action.icon}
-        </button>
-      </Tooltip>
+          <button
+            type="button"
+            aria-label={action.label}
+            className={clsx('context-menu-action', action.danger && 'danger')}
+            data-active={action.active ? 'true' : undefined}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (!action.keepOpen) close();
+              action.onSelect();
+            }}
+          >
+            {action.icon}
+          </button>
+        </Tooltip>
+      ))}
     </div>
   );
 }

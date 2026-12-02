@@ -38,6 +38,14 @@ export function useShortcuts(): void {
         }
         // One picker serves every operation, so Escape leaves it wherever it
         // was opened from.
+        if (ui.pickingSketchPlane) {
+          event.preventDefault();
+          // A sketch made just for its plane never got one: Escape takes it back
+          // instead of leaving an invalid operation in the history.
+          if (ui.sketchPlanePickThenEdit) useDocumentStore.getState().endFeatureEdit();
+          ui.endPicking();
+          return;
+        }
         if (
           ui.pickingExtrude ||
           ui.pickingExtrudeBodies ||
@@ -46,7 +54,6 @@ export function useShortcuts(): void {
           ui.pickingShellFaces ||
           ui.pickingBooleanBodies ||
           ui.pickingBooleanTools ||
-          ui.pickingSketchPlane ||
           ui.pickingSectionFace ||
           ui.pickingExtrudeToBody ||
           ui.pickingTransformTargets

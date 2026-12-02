@@ -1,5 +1,6 @@
 export * from './commands';
 export * from './components';
+export * from './duplicate';
 export * from './formulas';
 export * from './groups';
 export * from './history';

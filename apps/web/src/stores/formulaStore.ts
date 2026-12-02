@@ -23,6 +23,17 @@ export interface ComponentVariants {
   stamp: string;
   /** Variant key -> the component with its formulas and parameters resolved. */
   variants: Record<string, ComponentVariant>;
+  /**
+   * What the stamp covers, component by component: a change is then narrowed to
+   * the history that actually uses it instead of the whole part.
+   */
+  sources?: Record<string, ComponentSource>;
+}
+
+/** Build inputs of one component, and the components it instantiates itself. */
+export interface ComponentSource {
+  fingerprint: string;
+  uses: string[];
 }
 
 export const NO_COMPONENTS: ComponentVariants = {

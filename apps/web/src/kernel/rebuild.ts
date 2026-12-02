@@ -61,7 +61,8 @@ import type { MeshFormat, MeshStats, ParsedMesh } from '@icancad/io';
 import { loadAsset } from '../persistence/db';
 import { nextBodyNumber, useDocumentStore } from '../stores/documentStore';
 import { resolvedComponents, resolvedModel } from '../stores/formulaStore';
-import type { ComponentVariant, ComponentVariants } from '../stores/formulaStore';
+import type { ComponentSource, ComponentVariant, ComponentVariants } from '../stores/formulaStore';
+import { changedComponentIds, firstComponentInstanceIndex } from './componentStamp';
 import { useUiStore } from '../stores/uiStore';
 import {
   useKernelStore,
@@ -488,6 +489,7 @@ export function resetRebuildCache(): void {
   arrayStampCache.clear();
   componentBuilds.clear();
   lastComponentStamp = null;
+  lastComponentSources = null;
   liveShapes.clear();
 }
 
@@ -498,13 +500,29 @@ export function resetRebuildCache(): void {
  */
 let lastComponentStamp: string | null = null;
 
+/** The stamp, component by component, so the change is narrowed to its users. */
+let lastComponentSources: Record<string, ComponentSource> | null = null;
+
 function keepComponentStamp(components: ComponentVariants | undefined): void {
   const next = components?.stamp ?? '';
   if (lastComponentStamp === next) return;
   lastComponentStamp = next;
-  for (const cache of rebuildCaches.values()) cache.clear();
+  const sources = components?.sources ?? {};
+  const changed = changedComponentIds(sources, lastComponentSources);
+  lastComponentSources = { ...sources };
   arrayStampCache.clear();
   componentBuilds.clear();
+  if (changed.size === 0) return;
+  // Every snapshot in front of the first instance of a changed component was
+  // built from operations that still stand: only the rest of that model has to
+  // be redone, whichever part the user is editing right now.
+  const models = useDocumentStore.getState().project.superObjects;
+  for (const [modelId, cache] of rebuildCaches) {
+    const model = models.find((candidate) => candidate.id === modelId);
+    const fromIndex = model ? firstComponentInstanceIndex(model.features, changed) : null;
+    if (model && fromIndex !== null) cache.invalidateFrom(fromIndex);
+    else if (!model) cache.clear();
+  }
 }
 
 export function abortRebuild(): void {

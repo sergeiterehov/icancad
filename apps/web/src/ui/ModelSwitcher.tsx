@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Component as ComponentIcon,
+  Copy,
   Pencil,
   Plus,
   Trash2,
@@ -30,6 +31,7 @@ export function ModelSwitcher() {
   const addModel = useDocumentStore((state) => state.addModel);
   const addComponent = useDocumentStore((state) => state.addComponent);
   const convertModelToComponent = useDocumentStore((state) => state.convertModelToComponent);
+  const duplicateModel = useDocumentStore((state) => state.duplicateModel);
   const requestComponentConvert = useUiStore((state) => state.requestComponentConvert);
   const renameModel = useDocumentStore((state) => state.renameModel);
   const deleteModel = useDocumentStore((state) => state.deleteModel);
@@ -52,6 +54,12 @@ export function ModelSwitcher() {
         label: t('model.rename'),
         icon: <Pencil size={14} />,
         onSelect: () => setRenaming(modelId),
+      },
+      {
+        id: 'duplicate',
+        label: t('model.duplicate'),
+        icon: <Copy size={14} />,
+        onSelect: () => void duplicateModel(modelId),
       },
       ...(isModel
         ? [

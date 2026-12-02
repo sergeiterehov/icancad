@@ -190,8 +190,6 @@ interface UiState {
   pickingArrayPath: ArrayDirectionPicker | null;
   /** Face pick started from the sketch tool: open the editor after a pick. */
   sketchPlanePickThenEdit: string | null;
-  /** Sections are a view of one super-object, so each keeps its own switch. */
-  sectionEnabledByModel: Record<string, boolean>;
   /**
    * Whether section planes show their handles in the view. A session setting:
    * switching sections off and on keeps it, and the first plane after none at
@@ -199,7 +197,6 @@ interface UiState {
    */
   sectionHandlesVisibleByModel: Record<string, boolean>;
   setSectionHandlesVisible: (modelId: string, visible: boolean) => void;
-  sketchSectionEnabledByModel: Record<string, boolean>;
   activeSketchId: string | null;
   /** False while the rebuild for the sketch's timeline position is running. */
   activeSketchReady: boolean;
@@ -253,8 +250,6 @@ interface UiState {
     action?: ToastAction,
   ) => void;
   dismissToast: () => void;
-  setSectionEnabled: (modelId: string, enabled: boolean) => void;
-  setSketchSectionEnabled: (modelId: string, enabled: boolean) => void;
   setActiveSketch: (sketchId: string | null) => void;
   setActiveSketchReady: (ready: boolean) => void;
   setSketchSelection: (ids: string[]) => void;
@@ -307,9 +302,7 @@ function onlyPicker<K extends PickerKey>(key: K, value: UiState[K]): Partial<UiS
 
 let toastSequence = 0;
 
-const SECTION_ENABLED_KEY = 'icancad.sectionEnabledByModel';
 const SECTION_HANDLES_KEY = 'icancad.sectionHandlesByModel';
-const SKETCH_SECTION_KEY = 'icancad.sketchSectionByModel';
 const SKETCH_MAGNET_KEY = 'icancad.sketchMagnet';
 const COMPACT_PANELS_KEY = 'icancad.compactPanels';
 const PINNED_PANELS_KEY = 'icancad.pinnedPanels';
@@ -435,7 +428,7 @@ function loadOrbitStyle(): OrbitStyle {
 const NARROW_LAYOUT = matchesNarrowLayout();
 const INITIAL_PINNED_PANELS = loadPinnedPanels();
 
-export const useUiStore = create<UiState>((set, get) => ({
+export const useUiStore = create<UiState>((set) => ({
   toast: null,
   deleteRequest: null,
   projectDeleteRequest: null,
@@ -558,9 +551,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   pickingArrayFace: null,
   pickingArrayPath: null,
   sketchPlanePickThenEdit: null,
-  sectionEnabledByModel: loadSectionMap(SECTION_ENABLED_KEY),
   sectionHandlesVisibleByModel: loadSectionMap(SECTION_HANDLES_KEY),
-  sketchSectionEnabledByModel: loadSectionMap(SKETCH_SECTION_KEY),
   activeSketchId: null,
   activeSketchReady: true,
   sketchSelectionIds: [],
@@ -708,24 +699,6 @@ export const useUiStore = create<UiState>((set, get) => ({
       sketchAutoHighlightIds: [],
       sketchHoverIds: [],
     })),
-  setSectionEnabled: (modelId, sectionEnabled) => {
-    set((state) => {
-      const sectionEnabledByModel = { ...state.sectionEnabledByModel, [modelId]: sectionEnabled };
-      saveSectionMap(SECTION_ENABLED_KEY, sectionEnabledByModel);
-      return {
-        sectionEnabledByModel,
-        pickingSectionFace: sectionEnabled ? state.pickingSectionFace : null,
-        // Turning sections on shows the sketch plane by default.
-        sketchSectionEnabledByModel: sectionEnabled
-          ? { ...state.sketchSectionEnabledByModel, [modelId]: true }
-          : state.sketchSectionEnabledByModel,
-        // Turning sections on brings the panel out the way a hover would: their
-        // switch is the first thing to reach for on the way in.
-        ...(sectionEnabled ? { rightDockOpen: true } : {}),
-      };
-    });
-    if (sectionEnabled) get().peekDock('right');
-  },
   setSectionHandlesVisible: (modelId, visible) =>
     set((state) => {
       const sectionHandlesVisibleByModel = {
@@ -734,14 +707,5 @@ export const useUiStore = create<UiState>((set, get) => ({
       };
       saveSectionMap(SECTION_HANDLES_KEY, sectionHandlesVisibleByModel);
       return { sectionHandlesVisibleByModel };
-    }),
-  setSketchSectionEnabled: (modelId, sketchSectionEnabled) =>
-    set((state) => {
-      const sketchSectionEnabledByModel = {
-        ...state.sketchSectionEnabledByModel,
-        [modelId]: sketchSectionEnabled,
-      };
-      saveSectionMap(SKETCH_SECTION_KEY, sketchSectionEnabledByModel);
-      return { sketchSectionEnabledByModel };
     }),
 }));

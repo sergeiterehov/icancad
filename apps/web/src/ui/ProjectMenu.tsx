@@ -28,7 +28,14 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MouseEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { MOD_KEY } from '../hooks/useShortcuts';
 import { setLocale, type Locale } from '../i18n';
@@ -490,8 +497,21 @@ export function ProjectName() {
   const projectName = useDocumentStore((state) => state.project.name);
   const renameProject = useDocumentStore((state) => state.renameProject);
   const [draft, setDraft] = useState(projectName);
+  // The field sizes itself to its text instead of a fixed width: a short name
+  // does not leave an empty box, a long one is readable without hovering.
+  const mirror = useRef<HTMLSpanElement>(null);
+  const [width, setWidth] = useState<number | null>(null);
 
   useEffect(() => setDraft(projectName), [projectName]);
+
+  useLayoutEffect(() => {
+    const element = mirror.current;
+    if (!element) return;
+    // The input's own horizontal padding (8px each side) and border live inside
+    // its border-box width, so the mirror, which is content only, has to leave
+    // room for them.
+    setWidth(Math.ceil(element.getBoundingClientRect().width) + 18);
+  }, [draft]);
 
   const commit = () => {
     const next = draft.trim();
@@ -500,21 +520,27 @@ export function ProjectName() {
   };
 
   return (
-    <input
-      className="project-name"
-      value={draft}
-      aria-label={t('project.name')}
-      onFocus={(event) => event.currentTarget.select()}
-      onClick={(event) => event.currentTarget.select()}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur();
-        if (event.key === 'Escape') {
-          setDraft(projectName);
-          event.currentTarget.blur();
-        }
-      }}
-    />
+    <span className="project-name-field">
+      <span ref={mirror} className="project-name-mirror" aria-hidden="true">
+        {draft || ' '}
+      </span>
+      <input
+        className="project-name"
+        value={draft}
+        aria-label={t('project.name')}
+        style={width === null ? undefined : { width: `${width}px` }}
+        onFocus={(event) => event.currentTarget.select()}
+        onClick={(event) => event.currentTarget.select()}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            setDraft(projectName);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+    </span>
   );
 }

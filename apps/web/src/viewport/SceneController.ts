@@ -86,6 +86,22 @@ function ghostLook(ghost: SceneGhost): string {
   return `${ghost.color}|${ghost.opacity ?? ''}|${ghost.fade ? JSON.stringify(ghost.fade) : ''}`;
 }
 
+/**
+ * Makes a hidden sketch that is selected readable as an x-ray. It is applied
+ * after the curves are built, so it reaches every material they carry.
+ */
+function applySketchGhost(root: THREE.Object3D): void {
+  root.traverse((object) => {
+    const material = (object as THREE.Mesh).material;
+    if (!material) return;
+    for (const entry of Array.isArray(material) ? material : [material]) {
+      entry.transparent = true;
+      entry.depthWrite = false;
+      entry.opacity = 0.35;
+    }
+  });
+}
+
 /** Identity of a pick, so the pointer only reports geometry that changed. */
 function pickKey(pick: ScenePick): string {
   switch (pick.kind) {
@@ -102,6 +118,8 @@ function pickKey(pick: ScenePick): string {
       return `body-vertex:${pick.bodyId}#${pick.elementId}`;
     case 'sketch-edge':
       return `sketch-edge:${pick.sketchId}#${pick.entityId}`;
+    case 'sketch-plane':
+      return `sketch-plane:${pick.plane}`;
   }
 }
 
@@ -205,6 +223,10 @@ const WORLD_GRID_TARGET_PX = 48;
 const CAP_PATCH_SIZE = 4000;
 /** Edge of the square grip a uniform scale is dragged by, in screen pixels. */
 const SQUARE_SIZE_PX = 11;
+/** Side of the dashed frame a section shows while its grips are away. */
+const HUB_SQUARE_PX = 40;
+/** Diameter of the dot at the middle of that frame. */
+const HUB_DOT_PX = 5;
 /** Overlays are lifted off the surface they annotate to avoid depth fighting. */
 const FACE_OVERLAY_LIFT = 0.01;
 /**
@@ -284,6 +306,8 @@ interface BodyEntry {
   ghost: PreviewMarkKind | null;
   translucent: boolean;
   interactive: boolean;
+  /** A hidden body drawn as a translucent reveal because it is selected. */
+  revealed: boolean;
 }
 
 const FOV_DEGREES = CAMERA_FOV_DEGREES;
@@ -505,6 +529,23 @@ export class SceneController {
   >();
   private activeSketchGrid: SketchGridEntry | null = null;
   private readonly facePickMeshes: THREE.Mesh[] = [];
+  /**
+   * The three datum planes offered while a sketch waits for its plane. They are
+   * drawn over everything and only exist in that picking mode.
+   */
+  private readonly sketchPlaneGroup = new THREE.Group();
+  private sketchPlaneMeshes: THREE.Mesh[] = [];
+  private sketchPlaneEntries: Array<{
+    plane: 'XY' | 'XZ' | 'YZ';
+    mesh: THREE.Mesh;
+    outline: THREE.LineSegments;
+    fill: THREE.MeshBasicMaterial;
+    stroke: THREE.LineBasicMaterial;
+    u: [number, number, number];
+    v: [number, number, number];
+  }> = [];
+  private sketchPlaneHover: 'XY' | 'XZ' | 'YZ' | null = null;
+  private sketchPlanePicking = false;
   /** Translucent volumes that only exist in the operation preview. */
   private readonly ghostGroup = new THREE.Group();
   private readonly ghostEntries = new Map<
@@ -563,6 +604,13 @@ export class SceneController {
   } = { selected: new Set(), highlighted: new Set(), errored: new Set() };
   private hoveredBodyId: string | null = null;
   private hoveredFaceKey: string | null = null;
+  /**
+   * A face a menu row is about. The pointer is on the menu, not on the model, so
+   * the face under it would be the wrong one to show.
+   */
+  private peekedFaceKey: string | null = null;
+  /** A menu asks what the pointer is on, not what is merely near it. */
+  private strictHandleHit = false;
   private hoverFrame = 0;
   private hoverPoint: { x: number; y: number } | null = null;
   /** The geometry reported to the interface last, so the pointer can be quiet. */
@@ -773,6 +821,8 @@ export class SceneController {
         /** World-space movement of a move grip since the grab started. */
         move?: [number, number, number];
       }) => void;
+      /** A right click landed on a handle: the menu is the handle's own. */
+      onHandleContextMenu?: (id: string, x: number, y: number) => void;
       /** Handle under the pointer, or null when it leaves the handle. */
       onHandleHover?: (
         event: {
@@ -836,6 +886,10 @@ export class SceneController {
     this.handleGroup.renderOrder = RenderOrder.handle;
     this.overlayScene.add(this.handleGroup);
 
+    this.sketchPlaneGroup.renderOrder = RenderOrder.sketchPhantom;
+    this.sketchPlaneGroup.visible = false;
+    this.overlayScene.add(this.sketchPlaneGroup);
+
     this.bindEvents();
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -875,10 +929,15 @@ export class SceneController {
       }
 
       this.syncHitMesh(entry, body);
-      if (entry.group.visible !== body.visible) sectionChanged = true;
+      // A hidden object the user just picked in the tree is shown again, as a
+      // translucent reveal, so the selection has a place in the picture.
+      const revealed = !body.visible && selectedBodyIds.includes(body.id);
+      const shown = body.visible || revealed;
+      if (entry.group.visible !== shown) sectionChanged = true;
       // The cap keeps its own copy of the body colour.
       if (entry.color !== body.color) sectionChanged = true;
-      entry.group.visible = body.visible;
+      entry.group.visible = shown;
+      entry.revealed = revealed;
       entry.kind = body.kind;
       entry.color = body.color;
       // A shared surface goes to the object listed lower in the tree.
@@ -1002,6 +1061,9 @@ export class SceneController {
 
   /** Translation arrows follow the usual X/Y/Z colours. */
   private handleColorFor(handle: SceneHandle): number {
+    // Secondary controls — the section grips — stay quiet grey so they read as
+    // something always present rather than as the operation in hand.
+    if (handle.tone === 'muted') return this.theme === 'dark' ? 0x8b93a1 : 0x6b7280;
     // The scale grip reads as its own kind of handle, so it keeps one colour on
     // every axis and never borrows a translation one.
     if (handle.kind === 'square') return this.theme === 'dark' ? 0xf5c542 : 0xd9a400;
@@ -1057,7 +1119,8 @@ export class SceneController {
     const direction = new THREE.Vector3(...handle.direction);
     if (direction.lengthSq() < 1e-12) return null;
     direction.normalize();
-    const arrowDirection = handle.value < 0 ? direction.clone().negate() : direction;
+    const arrowDirection =
+      handle.keepDirection || handle.value >= 0 ? direction : direction.clone().negate();
     const worldPerPixel = 1 / this.pixelsPerWorldUnit();
     const minimum = 18 * worldPerPixel;
     const length =
@@ -1103,6 +1166,10 @@ export class SceneController {
         this.addRingHandle(handle);
         continue;
       }
+      if (handle.kind === 'hub') {
+        this.addHubHandle(handle);
+        continue;
+      }
       if (!this.handleScreenGeometry(handle)) continue;
       this.addArrowHandle(handle);
     }
@@ -1130,7 +1197,7 @@ export class SceneController {
     const tip = onTrail
       ? pointOnTrail(trail, Math.abs(handle.value))
       : origin.clone().addScaledVector(arrowDirection, length);
-    const hovered = this.hoveredHandleId === handle.id;
+    const hovered = this.handleLitUp(handle);
     const color = hovered ? 0xffffff : this.handleColor();
     const outlineColor = this.handleOutlineColor();
     const radius = Math.max(0.001, 4.5 * (handle.thickness ?? 1) * worldPerPixel);
@@ -1188,6 +1255,89 @@ export class SceneController {
       handle,
       objects: guide ? [guide, outlineBall, ball] : [outlineBall, ball],
       colors: guideMaterial ? [guideMaterial, ballMaterial] : [ballMaterial],
+    });
+  }
+
+  /**
+   * The resting grip of a section: a dashed square drawn in the section's own
+   * plane with a dot in the middle. The square frames where the full grips
+   * appear, and the dot is what the pointer aims at to bring them out.
+   */
+  private addHubHandle(handle: SceneHandle): void {
+    const worldPerPixel = 1 / this.pixelsPerWorldUnit();
+    const origin = new THREE.Vector3(...handle.origin);
+    const hovered = this.handleLitUp(handle);
+    const color = hovered ? 0xffffff : this.handleColorFor(handle);
+    const outlineColor = this.handleOutlineColor();
+    const half = Math.max(0.001, (HUB_SQUARE_PX / 2) * worldPerPixel);
+
+    // The frame lies in the plane the cut does: a square drawn flat to the
+    // viewer would say the section runs along the screen.
+    const normal = new THREE.Vector3(...handle.direction);
+    if (normal.lengthSq() < 1e-12) normal.set(0, 1, 0);
+    normal.normalize();
+    const helper = Math.abs(normal.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    const across = new THREE.Vector3().crossVectors(normal, helper).normalize();
+    const up = new THREE.Vector3().crossVectors(normal, across).normalize();
+    const corners = [
+      across.clone().multiplyScalar(-half).addScaledVector(up, -half),
+      across.clone().multiplyScalar(half).addScaledVector(up, -half),
+      across.clone().multiplyScalar(half).addScaledVector(up, half),
+      across.clone().multiplyScalar(-half).addScaledVector(up, half),
+    ].map((corner) => corner.add(origin));
+    const frameMaterial = new THREE.LineDashedMaterial({
+      color,
+      dashSize: 4 * worldPerPixel,
+      gapSize: 3 * worldPerPixel,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+    });
+    // One segment per side, so every side starts its dashes at the corner: a
+    // closed loop would measure its length from the first corner and the last
+    // side would end up out of step with the other three.
+    const sides = corners.flatMap((corner, index) => [corner, corners[(index + 1) % 4]!]);
+    const frame = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(sides),
+      frameMaterial,
+    );
+    frame.computeLineDistances();
+    frame.renderOrder = RenderOrder.handleOutline;
+    frame.userData.handleId = handle.id;
+
+    const halo = new THREE.Mesh(
+      new THREE.SphereGeometry((HUB_DOT_PX / 2 + 1) * worldPerPixel, 12, 10),
+      new THREE.MeshBasicMaterial({
+        color: outlineColor,
+        depthTest: false,
+        depthWrite: false,
+        transparent: true,
+      }),
+    );
+    halo.position.copy(origin);
+    halo.renderOrder = RenderOrder.handleOutline;
+    halo.userData.handleId = handle.id;
+
+    const dotMaterial = new THREE.MeshBasicMaterial({
+      color,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+    });
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry((HUB_DOT_PX / 2) * worldPerPixel, 12, 10),
+      dotMaterial,
+    );
+    dot.position.copy(origin);
+    dot.renderOrder = RenderOrder.handle;
+    dot.userData.handleId = handle.id;
+
+    this.handleGroup.add(frame, halo, dot);
+    this.handleEntries.push({
+      handle,
+      objects: [frame, halo, dot],
+      colors: [frameMaterial, dotMaterial],
     });
   }
 
@@ -1253,7 +1403,7 @@ export class SceneController {
         ? HANDLE_IDLE_PX * worldPerPixel
         : Math.max(Math.abs(handle.value), 18 * worldPerPixel);
     const grip = origin.clone().addScaledVector(arrowDirection, length);
-    const hovered = this.hoveredHandleId === handle.id;
+    const hovered = this.handleLitUp(handle);
     const color = hovered ? 0xffffff : this.handleColorFor(handle);
     const outlineColor = this.handleOutlineColor();
     const half = Math.max(0.001, (SQUARE_SIZE_PX / 2) * worldPerPixel);
@@ -1316,7 +1466,10 @@ export class SceneController {
     const worldPerPixel = 1 / this.pixelsPerWorldUnit();
     const origin = new THREE.Vector3(...handle.origin);
     const direction = new THREE.Vector3(...handle.direction).normalize();
-    const arrowDirection = handle.value < 0 ? direction.clone().negate() : direction;
+    // A section's arrow keeps pointing the way its cut runs, even at a negative
+    // offset: it marks the side, not the sign.
+    const arrowDirection =
+      handle.keepDirection || handle.value >= 0 ? direction : direction.clone().negate();
     const length =
       handle.fixedLengthPx !== undefined
         ? handle.fixedLengthPx * worldPerPixel
@@ -1329,7 +1482,7 @@ export class SceneController {
     const tip = origin.clone().addScaledVector(arrowDirection, length);
     const coneHeight = Math.min(12 * worldPerPixel, length * 0.7);
     const base = tip.clone().addScaledVector(arrowDirection, -coneHeight);
-    const hovered = this.hoveredHandleId === handle.id;
+    const hovered = this.handleLitUp(handle);
     const color = hovered ? 0xffffff : this.handleColorFor(handle);
     const thickness = handle.thickness ?? 1;
     // The body under a handle can be the same blue, so the whole arrow is drawn
@@ -1484,7 +1637,7 @@ export class SceneController {
   private addMoveHandle(handle: SceneHandle): void {
     const worldPerPixel = 1 / this.pixelsPerWorldUnit();
     const origin = new THREE.Vector3(...handle.origin);
-    const hovered = this.hoveredHandleId === handle.id;
+    const hovered = this.handleLitUp(handle);
     const color = hovered ? 0xffffff : this.handleColorFor(handle);
     const outlineColor = this.handleOutlineColor();
     const halo = worldPerPixel;
@@ -1567,7 +1720,7 @@ export class SceneController {
     const worldPerPixel = 1 / this.pixelsPerWorldUnit();
     const center = new THREE.Vector3(...arc.center);
     const grip = arcGripPoint(arc, arc.angle, this.arcRadius(arc));
-    const hovered = this.hoveredHandleId === handle.id;
+    const hovered = this.handleLitUp(handle);
     const color = hovered ? 0xffffff : this.handleColorFor(handle);
     const outlineColor = this.handleOutlineColor();
     const halo = worldPerPixel;
@@ -1665,7 +1818,7 @@ export class SceneController {
     const arc = handle.arc;
     if (!arc) return;
     const worldPerPixel = 1 / this.pixelsPerWorldUnit();
-    const hovered = this.hoveredHandleId === handle.id;
+    const hovered = this.handleLitUp(handle);
     const color = hovered ? 0xffffff : this.handleColorFor(handle);
     const outlineColor = this.handleOutlineColor();
     const halo = worldPerPixel;
@@ -1795,9 +1948,22 @@ export class SceneController {
     this.handleEntries = [];
   }
 
+  /**
+   * Whether a handle is shown as the one in hand. The grips of a section light
+   * up together: its frame and dot belong to the same control as the arrow and
+   * the rings, so pointing at any of them lifts the whole set.
+   */
+  private handleLitUp(handle: SceneHandle): boolean {
+    const hovered = this.hoveredHandleId;
+    if (hovered === null) return false;
+    if (hovered === handle.id) return true;
+    const section = handle.id.split(':')[1];
+    return section !== undefined && hovered.startsWith(`section:${section}:`);
+  }
+
   private applyHandleStyles(): void {
     for (const entry of this.handleEntries) {
-      const hovered = this.hoveredHandleId === entry.handle.id;
+      const hovered = this.handleLitUp(entry.handle);
       const color = hovered ? 0xffffff : this.handleColorFor(entry.handle);
       for (const target of entry.colors) target.color.setHex(color);
       const linewidth = hovered ? 2.6 : 1.8;
@@ -2128,7 +2294,44 @@ export class SceneController {
         tipDistance,
       };
     }
-    return best;
+    return best ?? this.handleHubAt(local);
+  }
+
+  /**
+   * The resting grip of a section under the pointer. A hub is a dot, so its
+   * reach is small; once its grips are out it keeps them within a radius that
+   * holds the arrow and the rings, so travelling between them keeps them shown
+   * and stepping away takes them back.
+   */
+  private handleHubAt(local: { x: number; y: number }): {
+    handle: SceneHandle;
+    axisX: number;
+    axisY: number;
+    pixelsPerMm: number;
+    distance: number;
+  } | null {
+    const open = new Set<string>();
+    for (const handle of this.handleData) {
+      if (handle.kind === 'hub' || !handle.id.startsWith('section:')) continue;
+      const [, planeId] = handle.id.split(':');
+      if (planeId) open.add(planeId);
+    }
+    let best: { handle: SceneHandle; distance: number } | null = null;
+    for (const handle of this.handleData) {
+      if (handle.kind !== 'hub' || !handle.enabled) continue;
+      const projected = this.projectWorld(new THREE.Vector3(...handle.origin));
+      const [, planeId] = handle.id.split(':');
+      const reach =
+        planeId && open.has(planeId) && !this.strictHandleHit
+          ? (handle.keepOpenPx ?? 0)
+          : (handle.hitPx ?? 0);
+      const distance = Math.hypot(local.x - projected.x, local.y - projected.y);
+      if (distance > reach * this.pickReach()) continue;
+      if (best && distance >= best.distance) continue;
+      best = { handle, distance };
+    }
+    if (!best) return null;
+    return { handle: best.handle, axisX: 0, axisY: 0, pixelsPerMm: 1, distance: best.distance };
   }
 
   private updateHandleHover(clientX: number, clientY: number): void {
@@ -2151,7 +2354,7 @@ export class SceneController {
     }
     this.hoveredHandleId = id;
     this.lastHandleHover = null;
-    this.canvas.style.cursor = id ? 'grab' : '';
+    this.canvas.style.cursor = !id ? '' : hit?.handle.kind === 'hub' ? 'pointer' : 'grab';
     this.applyHandleStyles();
     this.invalidate();
     if (hit) {
@@ -2196,9 +2399,10 @@ export class SceneController {
       ...(hit.handle.orbit ? { orbit: true } : {}),
     };
     this.canvas.style.cursor = 'grabbing';
-    this.callbacks.onHandleHover?.(null);
     this.canvas.setPointerCapture(event.pointerId);
     window.addEventListener('keydown', this.onHandleKeyDown, true);
+    // The grab speaks first: a handle that keeps what it belongs to on screen
+    // (a section and its grips) learns what is in hand before the hover ends.
     this.callbacks.onHandleDrag?.({
       id: hit.handle.id,
       value: hit.handle.value,
@@ -2207,6 +2411,7 @@ export class SceneController {
       y: event.clientY,
       shift: event.shiftKey,
     });
+    this.callbacks.onHandleHover?.(null);
   }
 
   private onHandleKeyDown = (event: KeyboardEvent): void => {
@@ -2343,6 +2548,10 @@ export class SceneController {
 
   private applyBodyMaterials(): void {
     for (const entry of this.bodies.values()) {
+      if (entry.revealed) {
+        this.applyRevealedBody(entry);
+        continue;
+      }
       if (entry.ghost) {
         this.applyGhostBody(entry);
         continue;
@@ -2350,6 +2559,36 @@ export class SceneController {
       this.applySolidMaterial(entry);
     }
     this.updateSectionColors();
+  }
+
+  /**
+   * A hidden body that is selected is brought back as an x-ray: translucent,
+   * always over whatever covers it, with its selection tint kept. It is not
+   * pickable, so it can be seen without putting back what the user hid.
+   */
+  private applyRevealedBody(entry: BodyEntry): void {
+    const id = entry.mesh.userData.bodyId as string;
+    const isError = this.bodyStyles.errored.has(id);
+    entry.material.transparent = true;
+    entry.material.depthTest = false;
+    entry.material.depthWrite = false;
+    entry.material.polygonOffset = false;
+    entry.material.side = THREE.DoubleSide;
+    entry.material.opacity = 0.28;
+    entry.material.color.set(isError ? '#ef4444' : entry.color);
+    entry.material.emissive.setHex(isError ? 0x7a1a1a : 0x2a4a8a);
+    entry.material.emissiveIntensity = 1;
+    entry.mesh.renderOrder = RenderOrder.phantom;
+    if (entry.edges) {
+      const material = entry.edges.material as THREE.LineBasicMaterial;
+      entry.edges.visible = true;
+      entry.edges.renderOrder = RenderOrder.phantom;
+      material.transparent = true;
+      material.opacity = 0.55;
+      material.depthTest = false;
+      material.color.setHex(this.edgeColor);
+    }
+    if (entry.tangentEdges) entry.tangentEdges.visible = false;
   }
 
   /**
@@ -2415,10 +2654,11 @@ export class SceneController {
     if (entry.edges) {
       entry.edges.visible = removed;
       entry.edges.renderOrder = removed ? RenderOrder.phantom : RenderOrder.bodyEdge;
-      (entry.edges.material as THREE.LineBasicMaterial).depthTest = !removed;
-      (entry.edges.material as THREE.LineBasicMaterial).color.setHex(
-        removed ? 0xef4444 : this.edgeColor,
-      );
+      const material = entry.edges.material as THREE.LineBasicMaterial;
+      material.transparent = false;
+      material.opacity = 1;
+      material.depthTest = !removed;
+      material.color.setHex(removed ? 0xef4444 : this.edgeColor);
     }
     if (entry.tangentEdges) entry.tangentEdges.visible = false;
   }
@@ -2445,8 +2685,11 @@ export class SceneController {
     if (entry.edges) {
       entry.edges.visible = true;
       entry.edges.renderOrder = RenderOrder.bodyEdge;
-      (entry.edges.material as THREE.LineBasicMaterial).depthTest = true;
-      (entry.edges.material as THREE.LineBasicMaterial).color.setHex(this.edgeColor);
+      const material = entry.edges.material as THREE.LineBasicMaterial;
+      material.transparent = false;
+      material.opacity = 1;
+      material.depthTest = true;
+      material.color.setHex(this.edgeColor);
     }
     if (entry.tangentEdges) {
       entry.tangentEdges.visible = true;
@@ -2548,6 +2791,17 @@ export class SceneController {
       this.hoveredBodyId = null;
       this.applyBodyMaterials();
     }
+    this.applyFaceHighlights();
+    this.invalidate();
+  }
+
+  /**
+   * Lights one face up while a menu names it, without a pointer on the model.
+   * `null` takes the light away.
+   */
+  setFacePeek(key: string | null): void {
+    if (key === this.peekedFaceKey) return;
+    this.peekedFaceKey = key;
     this.applyFaceHighlights();
     this.invalidate();
   }
@@ -2934,7 +3188,7 @@ export class SceneController {
    */
   private visibleSurfaceAt(raycaster: THREE.Raycaster): THREE.Vector3 | null {
     const bodyMeshes = [...this.bodies.values()]
-      .filter((entry) => entry.group.visible && entry.interactive)
+      .filter((entry) => entry.group.visible && entry.interactive && !entry.revealed)
       .map((entry) => entry.hitMesh);
     const bodyHit = firstUnclippedHit(
       raycaster.intersectObjects(bodyMeshes, false),
@@ -2980,6 +3234,129 @@ export class SceneController {
     this.applyWaveVisibility();
     this.rebuildSection();
     this.invalidate();
+  }
+
+  /**
+   * Offers the three datum planes at the origin while a sketch waits for its
+   * plane. They are drawn over everything, so a body that fills the origin does
+   * not hide the choice.
+   */
+  setSketchPlanePicking(active: boolean): void {
+    if (this.sketchPlanePicking === active) return;
+    this.sketchPlanePicking = active;
+    if (active) {
+      this.buildSketchPlanePickers();
+      this.sketchPlaneHover = null;
+      this.applySketchPlaneStyles();
+      this.updateSketchPlanePickers();
+    }
+    this.sketchPlaneGroup.visible = active;
+    this.invalidate();
+  }
+
+  /** Keeps the three squares 80px across and 10px off the axes at any zoom. */
+  private updateSketchPlanePickers(): void {
+    if (!this.sketchPlanePicking) return;
+    const unitsPerPixel = (this.camera.top - this.camera.bottom) / Math.max(1, this.height);
+    const size = 80 * unitsPerPixel;
+    const gap = 10 * unitsPerPixel;
+    for (const entry of this.sketchPlaneEntries) {
+      entry.mesh.scale.set(size, size, 1);
+      entry.outline.scale.copy(entry.mesh.scale);
+      entry.mesh.position.set(
+        (entry.u[0] + entry.v[0]) * gap,
+        (entry.u[1] + entry.v[1]) * gap,
+        (entry.u[2] + entry.v[2]) * gap,
+      );
+      entry.outline.position.copy(entry.mesh.position);
+    }
+    this.sketchPlaneGroup.updateMatrixWorld(true);
+  }
+
+  private applySketchPlaneStyles(): void {
+    const anyHover = this.sketchPlaneHover !== null;
+    for (const entry of this.sketchPlaneEntries) {
+      const hovered = entry.plane === this.sketchPlaneHover;
+      entry.fill.opacity = anyHover ? (hovered ? 0.45 : 0.2) : 0.2;
+      entry.stroke.opacity = anyHover ? (hovered ? 1 : 0.4) : 0.7;
+      entry.fill.needsUpdate = true;
+      entry.stroke.needsUpdate = true;
+    }
+  }
+
+  private updateSketchPlaneHover(clientX: number, clientY: number): boolean {
+    if (!this.sketchPlanePicking || this.sketchPlaneMeshes.length === 0) return false;
+    const raycaster = this.pointerToRay(clientX, clientY);
+    this.sketchPlaneGroup.updateMatrixWorld(true);
+    const hit = raycaster.intersectObjects(this.sketchPlaneMeshes, false)[0];
+    const plane = (hit?.object.userData.sketchPlane ?? null) as 'XY' | 'XZ' | 'YZ' | null;
+    if (plane !== this.sketchPlaneHover) {
+      this.sketchPlaneHover = plane;
+      this.applySketchPlaneStyles();
+      this.invalidate();
+    }
+    return plane !== null;
+  }
+
+  private buildSketchPlanePickers(): void {
+    if (this.sketchPlaneEntries.length > 0) return;
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    // One corner sits at the local origin: the square grows into the quadrant,
+    // starting a small gap off each axis.
+    geometry.translate(0.5, 0.5, 0);
+    // The bounding volumes are computed at construction, before the corner was
+    // moved: a ray would otherwise miss the far corner of every square.
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const outlineGeometry = new THREE.EdgesGeometry(geometry);
+    const specs: Array<{
+      plane: 'XY' | 'XZ' | 'YZ';
+      rotation: [number, number, number];
+      u: [number, number, number];
+      v: [number, number, number];
+      color: number;
+    }> = [
+      { plane: 'XY', rotation: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], color: 0x64a0f8 },
+      { plane: 'XZ', rotation: [Math.PI / 2, 0, 0], u: [1, 0, 0], v: [0, 0, 1], color: 0x6ccf78 },
+      { plane: 'YZ', rotation: [0, -Math.PI / 2, 0], u: [0, 0, 1], v: [0, 1, 0], color: 0xf06a6a },
+    ];
+    for (const spec of specs) {
+      const fill = new THREE.MeshBasicMaterial({
+        color: spec.color,
+        transparent: true,
+        opacity: 0.2,
+        depthTest: false,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geometry, fill);
+      mesh.rotation.set(...spec.rotation);
+      mesh.renderOrder = RenderOrder.sketchPhantom + 1;
+      mesh.userData.sketchPlane = spec.plane;
+      this.sketchPlaneGroup.add(mesh);
+      this.sketchPlaneMeshes.push(mesh);
+
+      const stroke = new THREE.LineBasicMaterial({
+        color: spec.color,
+        transparent: true,
+        opacity: 0.7,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const outline = new THREE.LineSegments(outlineGeometry, stroke);
+      outline.rotation.copy(mesh.rotation);
+      outline.renderOrder = RenderOrder.sketchPhantom + 2;
+      this.sketchPlaneGroup.add(outline);
+      this.sketchPlaneEntries.push({
+        plane: spec.plane,
+        mesh,
+        outline,
+        fill,
+        stroke,
+        u: spec.u,
+        v: spec.v,
+      });
+    }
   }
 
   snapSketch(
@@ -3283,6 +3660,7 @@ export class SceneController {
           sketch.active,
           sketch.fixedPointIds ?? [],
           sketch.greyed === true,
+          sketch.ghost === true,
           this.theme,
         ]);
         const kept = previous?.get(entity.id);
@@ -3333,6 +3711,7 @@ export class SceneController {
       }
       this.sketchEntityCache.set(sketch.id, cache);
       drawnIds.add(sketch.id);
+      if (sketch.ghost) applySketchGhost(group);
       this.addSketchFacePickers(group, sketch);
       this.overlayScene.add(group);
       this.sketchEntries.push({
@@ -3385,6 +3764,7 @@ export class SceneController {
       if (key.startsWith('b:')) keys.add(key);
     }
     if (this.hoveredFaceKey?.startsWith('b:')) keys.add(this.hoveredFaceKey);
+    if (this.peekedFaceKey?.startsWith('b:')) keys.add(this.peekedFaceKey);
 
     for (const key of keys) {
       const [bodyId, faceId] = key.slice(2).split('#');
@@ -3410,6 +3790,9 @@ export class SceneController {
         color: invalid ? 0xef4444 : this.sketchHighlightColor(),
         transparent: true,
         opacity: invalid ? 0.5 : selected ? 0.45 : 0.3,
+        // The tint is an overlay: it stays readable on a face even when another
+        // body stands in front of it.
+        depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
         polygonOffset: true,
@@ -4378,7 +4761,7 @@ export class SceneController {
       );
       const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(effectiveNormal, point);
       for (const [bodyId, body] of this.bodies) {
-        if (!body.group.visible) continue;
+        if (!body.group.visible || body.revealed) continue;
 
         const back = new THREE.MeshBasicMaterial({
           colorWrite: false,
@@ -4774,6 +5157,7 @@ export class SceneController {
       ghost: body.ghost ?? null,
       translucent: body.translucent !== false,
       interactive: body.interactive !== false,
+      revealed: false,
     };
     this.syncHitMesh(entry, body);
     return entry;
@@ -4944,6 +5328,7 @@ export class SceneController {
     if (this.handleData.length > 0) this.updateHandles();
     this.updateSketchGrid();
     this.updateWorldGrid();
+    if (this.sketchPlanePicking) this.updateSketchPlanePickers();
     this.invalidate();
   }
 
@@ -5033,7 +5418,7 @@ export class SceneController {
       !this.faceHighlights.bodyPicking
     ) {
       const hit = this.handleAt(event.clientX, event.clientY);
-      if (hit) {
+      if (hit && hit.handle.kind !== 'hub') {
         event.preventDefault();
         this.startHandleDrag(hit, event);
       }
@@ -5263,7 +5648,8 @@ export class SceneController {
     // can reach a quick operation, and the arrow is what the finger aims at.
     if (!this.faceHighlights.picking && !this.faceHighlights.bodyPicking) {
       const hit = this.handleAt(event.clientX, event.clientY);
-      if (hit) {
+      // A hub is opened by the pointer arriving, not by a grab.
+      if (hit && hit.handle.kind !== 'hub') {
         event.preventDefault();
         this.startHandleDrag(hit, event);
         return true;
@@ -5374,8 +5760,16 @@ export class SceneController {
     vertices = false,
   ): ScenePick | null {
     const raycaster = this.pointerToRay(clientX, clientY);
+    // The datum squares win over the model: they are drawn over it, and the
+    // click means the plane when it lands on one.
+    if (this.sketchPlanePicking && this.sketchPlaneMeshes.length > 0) {
+      this.sketchPlaneGroup.updateMatrixWorld(true);
+      const planeHit = raycaster.intersectObjects(this.sketchPlaneMeshes, false)[0];
+      const plane = planeHit?.object.userData.sketchPlane as 'XY' | 'XZ' | 'YZ' | undefined;
+      if (plane) return { kind: 'sketch-plane', plane };
+    }
     const bodyMeshes = [...this.bodies.values()]
-      .filter((entry) => entry.group.visible && entry.interactive)
+      .filter((entry) => entry.group.visible && entry.interactive && !entry.revealed)
       .map((entry) => entry.hitMesh);
     const faceHit =
       faces && !bodyFacesOnly
@@ -5415,9 +5809,12 @@ export class SceneController {
     }
     if (section) {
       const entry = this.bodies.get(section.bodyId);
-      return entry?.kind === 'mesh'
-        ? { kind: 'mesh', id: section.bodyId }
-        : { kind: 'body', id: section.bodyId };
+      const base =
+        entry?.kind === 'mesh'
+          ? ({ kind: 'mesh', id: section.bodyId } as const)
+          : ({ kind: 'body', id: section.bodyId } as const);
+      // The cut is the only thing here a menu can attribute to one plane.
+      return { ...base, sectionPlaneId: section.planeId };
     }
     if (bodyHit) {
       const bodyId = bodyHit.object.userData.bodyId as string | undefined;
@@ -5475,7 +5872,7 @@ export class SceneController {
     if (!sketchId) return false;
     const raycaster = this.pointerToRay(clientX, clientY);
     const bodyMeshes = [...this.bodies.values()]
-      .filter((entry) => entry.group.visible && entry.interactive)
+      .filter((entry) => entry.group.visible && entry.interactive && !entry.revealed)
       .map((entry) => entry.hitMesh);
     const bodyHit = firstUnclippedHit(
       raycaster.intersectObjects(bodyMeshes, false),
@@ -5556,7 +5953,9 @@ export class SceneController {
     this.hoveredBodyId = null;
     this.hoveredFaceKey = key;
     this.setHoveredSketch(null);
-    this.canvas.style.cursor = 'pointer';
+    // An empty key is a face the picker refuses, such as a curved one while a
+    // plane is being chosen: there is nothing to open there.
+    this.canvas.style.cursor = key ? 'pointer' : '';
     this.emitProjectionHover(pick);
     this.applyBodyMaterials();
     this.applyFaceHighlights();
@@ -5641,7 +6040,7 @@ export class SceneController {
     const raycaster = this.pointerToRay(clientX, clientY);
 
     const bodyMeshes = [...this.bodies.values()]
-      .filter((entry) => entry.group.visible && entry.interactive)
+      .filter((entry) => entry.group.visible && entry.interactive && !entry.revealed)
       .map((entry) => entry.hitMesh);
     const bodyHit = firstUnclippedHit(
       raycaster.intersectObjects(bodyMeshes, false),
@@ -5840,15 +6239,17 @@ export class SceneController {
   private pickSectionAt(
     raycaster: THREE.Raycaster,
     bodyHit: THREE.Intersection | undefined,
-  ): { bodyId: string; distance: number } | null {
+  ): { bodyId: string; distance: number; planeId: string } | null {
     const limit = bodyHit?.distance ?? Infinity;
     for (const crossing of sectionCrossings(raycaster.ray, this.sectionClipPlanes)) {
       if (crossing.distance >= limit) break;
+      const planeId = this.sectionPlanes[crossing.index]?.id;
+      if (!planeId) continue;
       const point = new THREE.Vector3(...crossing.point);
       for (const [id, entry] of this.bodies) {
         if (!entry.group.visible || !entry.interactive) continue;
         if (!this.meshContains(entry, point)) continue;
-        return { bodyId: id, distance: crossing.distance };
+        return { bodyId: id, distance: crossing.distance, planeId };
       }
     }
     return null;
@@ -6076,6 +6477,15 @@ export class SceneController {
       geometryMode: this.faceHighlights.edgePicking || this.selectionDetail.geometrySelected,
       openedBodyIds: this.selectionDetail.bodyIds,
     };
+    // The datum squares sit over the model and answer the pointer first; the
+    // face behind a square is not the hover target.
+    if (this.sketchPlanePicking) {
+      const onPlane = this.updateSketchPlaneHover(clientX, clientY);
+      if (onPlane) {
+        this.hoverFacePick('', null);
+        return;
+      }
+    }
     if (this.hoveredEdgeKey !== null) this.setHoveredEdge(null);
     // The sketch being edited is not part of the state before it, so while
     // projecting it must not answer the pointer: its curves and regions would
@@ -6120,6 +6530,12 @@ export class SceneController {
         return;
       }
       if (pick?.kind === 'body-face') {
+        // A plane picker only takes planar faces: a curved one is not a target
+        // and must not light up under the pointer.
+        if (this.faceHighlights.bodyFacesOnly && !pick.planar) {
+          this.hoverFacePick('', null);
+          return;
+        }
         this.hoverFacePick(`b:${pick.bodyId}#${pick.faceId}`, pick);
         return;
       }
@@ -6312,6 +6728,15 @@ export class SceneController {
 
   private onContextMenu = (event: MouseEvent): void => {
     event.preventDefault();
+    // A menu is about the grip under the pointer: the area a section keeps open
+    // for its grips is not a target of its own.
+    this.strictHandleHit = true;
+    const handle = this.handleAt(event.clientX, event.clientY);
+    this.strictHandleHit = false;
+    if (handle && this.callbacks.onHandleContextMenu) {
+      this.callbacks.onHandleContextMenu(handle.handle.id, event.clientX, event.clientY);
+      return;
+    }
     const object = this.pickObjectAt(event.clientX, event.clientY);
     this.onObjectContextMenu?.(object, event.clientX, event.clientY);
   };

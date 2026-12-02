@@ -43,7 +43,6 @@ import { toggleContextMenu, useContextMenuStore } from './ContextMenu';
 import { useLongPress } from './useLongPress';
 import { IconButton } from './Controls';
 import { SketchEntityIcon } from './featureIcons';
-import { SectionTool } from './SectionTool';
 
 type ToolLabel =
   | 'sketch.toolPoint'
@@ -450,7 +449,6 @@ export function SketchToolRail() {
         >
           <Magnet size={17} />
         </IconButton>
-        <SectionTool />
       </div>
     </nav>
   );

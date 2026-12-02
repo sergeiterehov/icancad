@@ -1,5 +1,16 @@
 import type { TessellationResult } from '@icancad/kernel';
-import { House, Eye, Pencil, Rotate3d, ScanBox, ScanSquare } from 'lucide-react';
+import {
+  House,
+  ArrowLeftRight,
+  Eye,
+  Opacity,
+  Pencil,
+  Plus,
+  Rotate3d,
+  ScanBox,
+  ScanSquare,
+  Trash2,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { retryKernel } from '../kernel/client';
@@ -8,6 +19,7 @@ import {
   activeModel,
   BODY_COLORS,
   bodiesInHistory,
+  createId,
   objectColor,
   objectShowConstruction,
   objectVisible,
@@ -17,6 +29,7 @@ import {
   type ExtrudeFeature,
   type PrimitiveFeature,
   type Resolved,
+  type SectionPlane,
   type SketchEntity,
   type SketchFeature,
   type Vec3,
@@ -225,6 +238,14 @@ function chipLabel(drag: OperationHandleDrag, translate: (key: never) => string)
 /** How long the view must rest before its camera is written down. */
 const CAMERA_SAVE_DELAY_MS = 400;
 
+/** The plane a section handle belongs to: `section:<planeId>:<grip>`. */
+function sectionOfHandle(id: string | undefined): { planeId: string; grip: string } | null {
+  if (!id?.startsWith('section:')) return null;
+  const [planeId, ...rest] = id.slice('section:'.length).split(':');
+  if (!planeId) return null;
+  return { planeId, grip: rest.join(':') };
+}
+
 /**
  * The mesh a pick was made on. While an operation is open its result is a
  * preview and the published meshes belong to the model before it, so the input
@@ -235,6 +256,227 @@ function meshOfPick(bodyId: string | undefined): TessellationResult | undefined 
   const kernelState = useKernelStore.getState();
   const mark = kernelState.preview?.bodies.find((candidate) => candidate.id === bodyId);
   return mark?.baseMesh ?? kernelState.meshes[bodyId];
+}
+
+/**
+ * A section that follows the face a pick landed on. The material behind the
+ * face stays, so the plane looks into the body and a millimetre in turns the
+ * face into a cut rather than an empty silhouette.
+ */
+function sectionFromFacePick(
+  pick: Extract<ScenePick, { kind: 'body-face' }>,
+  name: string,
+): SectionPlane | null {
+  const mesh = meshOfPick(pick.bodyId);
+  const faceName = mesh?.faceNames?.[Number(pick.faceId)];
+  if (!faceName) return null;
+  const frame = sectionFaceFrame(mesh, faceName) ?? { origin: pick.origin, normal: pick.normal };
+  return {
+    id: createId('section'),
+    name,
+    origin: frame.origin,
+    normal: flipNormal(frame.normal),
+    offset: 1,
+    visible: true,
+    face: { bodyId: pick.bodyId, name: faceName },
+  };
+}
+
+/**
+ * The section action a face offers: bring back a hidden plane that already
+ * follows that face, or add one when the face has none. A face with a visible
+ * section needs nothing here.
+ */
+function faceSectionMenuItem(
+  pick: Extract<ScenePick, { kind: 'body-face' }>,
+  labels: { show: string; add: string; planeName: (index: number) => string },
+): ContextMenuItem | null {
+  const mesh = meshOfPick(pick.bodyId);
+  const faceName = mesh?.faceNames?.[Number(pick.faceId)];
+  if (!faceName) return null;
+  const state = useDocumentStore.getState();
+  const matching = activeModel(state.project).view.sectionPlanes.filter(
+    (plane) => plane.face?.bodyId === pick.bodyId && plane.face.name === faceName,
+  );
+  const reveal = (visible: boolean) => {
+    const current = activeModel(useDocumentStore.getState().project).view.sectionPlanes;
+    useDocumentStore.getState().setSectionPlanes(
+      current.map((plane) =>
+        plane.face?.bodyId === pick.bodyId && plane.face.name === faceName
+          ? { ...plane, visible }
+          : plane,
+      ),
+    );
+  };
+  if (matching.some((plane) => !plane.visible)) {
+    return {
+      id: 'section-show-from-face',
+      label: labels.show,
+      icon: <Opacity size={14} />,
+      onSelect: () => reveal(true),
+    };
+  }
+  if (matching.length === 0) {
+    const section = sectionFromFacePick(pick, '');
+    if (!section) return null;
+    return {
+      id: 'section-add-from-face',
+      label: labels.add,
+      icon: <Opacity size={14} />,
+      onSelect: () => {
+        const current = activeModel(useDocumentStore.getState().project).view.sectionPlanes;
+        useDocumentStore.getState().setSectionPlanes([
+          ...current,
+          { ...section, name: labels.planeName(current.length + 1) },
+        ]);
+      },
+    };
+  }
+  return null;
+}
+
+/**
+ * One section as a menu row: a check whose click turns the plane on or off and
+ * the flip and remove icons on the right. The row keeps the menu open, so the
+ * check can be switched again at once.
+ */
+function sectionRowItem(
+  plane: SectionPlane,
+  labels: { invert: string; remove: string },
+  handlers: { onToggle: () => void; onInvert: () => void; onRemove: () => void },
+): ContextMenuItem {
+  return {
+    id: `section-${plane.id}`,
+    label: plane.name,
+    checked: plane.visible,
+    keepOpen: true,
+    onSelect: handlers.onToggle,
+    actions: [
+      {
+        label: labels.invert,
+        icon: <ArrowLeftRight size={13} />,
+        keepOpen: true,
+        active: Boolean(plane.inverted),
+        onSelect: handlers.onInvert,
+      },
+      {
+        label: labels.remove,
+        icon: <Trash2 size={13} />,
+        danger: true,
+        keepOpen: true,
+        onSelect: handlers.onRemove,
+      },
+    ],
+  };
+}
+
+
+/**
+ * The section row a place in the view offers — its cut surface or one of its
+ * grips. The menu is not rebuilt from a function, so the row keeps itself
+ * current inside the open menu after each press, and goes away with its plane.
+ */
+function liveSectionRows(
+  planeId: string,
+  labels: (key: 'section.invert' | 'section.remove') => string,
+  options: { separator?: boolean } = {},
+): ContextMenuItem[] {
+  const rowId = `section-${planeId}`;
+  const separatorId = 'section-actions-separator-row';
+  const readPlane = () =>
+    activeModel(useDocumentStore.getState().project).view.sectionPlanes.find(
+      (plane) => plane.id === planeId,
+    );
+  const updatePlane = (patch: Partial<SectionPlane>) => {
+    const current = activeModel(useDocumentStore.getState().project).view.sectionPlanes;
+    useDocumentStore.getState().setSectionPlanes(
+      current.map((plane) => (plane.id === planeId ? { ...plane, ...patch } : plane)),
+    );
+  };
+  const removePlane = () => {
+    const current = activeModel(useDocumentStore.getState().project).view.sectionPlanes;
+    useDocumentStore.getState().setSectionPlanes(
+      current.filter((plane) => plane.id !== planeId),
+    );
+  };
+  const buildRow = (plane: SectionPlane): ContextMenuItem =>
+    sectionRowItem(
+      plane,
+      { invert: labels('section.invert'), remove: labels('section.remove') },
+      {
+        onToggle: () => {
+          updatePlane({ visible: !plane.visible });
+          refreshRow();
+        },
+        onInvert: () => {
+          updatePlane({ inverted: !plane.inverted });
+          refreshRow();
+        },
+        onRemove: () => {
+          removePlane();
+          refreshRow();
+        },
+      },
+    );
+  const refreshRow = () => {
+    const menu = useContextMenuStore.getState().menu;
+    if (!menu) return;
+    const plane = readPlane();
+    const items = plane
+      ? menu.items.map((item) => (item.id === rowId ? buildRow(plane) : item))
+      : menu.items.filter((item) => item.id !== rowId && item.id !== separatorId);
+    // A menu that was only this row has nothing left to show.
+    if (items.length === 0) {
+      useContextMenuStore.getState().close();
+      return;
+    }
+    useContextMenuStore.getState().updateItems(items);
+  };
+  const current = readPlane();
+  if (!current) return [];
+  // The separator sets the row apart from the rest of a menu; a menu that is
+  // only the row needs none.
+  return options.separator === false
+    ? [buildRow(current)]
+    : [buildRow(current), { id: separatorId, separator: true }];
+}
+
+
+/** The highlight key of a picked face. */
+function faceKeyOf(pick: Extract<ScenePick, { kind: 'body-face' }>): string {
+  return `b:${pick.bodyId}#${pick.faceId}`;
+}
+
+/**
+ * What a planar face offers: a sketch started on it and a section that follows
+ * it. Hovering a row lights the face up, because the menu itself covers the
+ * place the pointer would otherwise point at.
+ */
+function facePlaceMenuItems(
+  pick: Extract<ScenePick, { kind: 'body-face' }>,
+  labels: {
+    sketch: string;
+    sketchName: string;
+    showSection: string;
+    addSection: string;
+    planeName: (index: number) => string;
+  },
+  onHover: (hovered: boolean) => void,
+): ContextMenuItem[] {
+  const items: ContextMenuItem[] = [];
+  const preview = { onHover: () => onHover(true), onLeave: () => onHover(false) };
+  const sketchItem = faceSketchMenuItem(pick, useKernelStore.getState().meshes, {
+    action: labels.sketch,
+    name: labels.sketchName,
+  });
+  if (sketchItem) items.push({ ...sketchItem, ...preview } as ContextMenuItem);
+  const sectionItem = faceSectionMenuItem(pick, {
+    show: labels.showSection,
+    add: labels.addSection,
+    planeName: labels.planeName,
+  });
+  if (sectionItem) items.push({ ...sectionItem, ...preview } as ContextMenuItem);
+  return items;
 }
 
 export function Viewport() {
@@ -338,7 +580,6 @@ export function Viewport() {
     [editingPrimitive, resolvedProject],
   );
   const sectionPlanes = project.view.sectionPlanes;
-  const sectionEnabled = useUiStore((state) => state.sectionEnabledByModel[activeModelId] ?? true);
   const sectionHandlesVisible = useUiStore(
     (state) => state.sectionHandlesVisibleByModel[activeModelId] ?? true,
   );
@@ -363,9 +604,6 @@ export function Viewport() {
   const pickingArrayOperations = useUiStore((state) => state.pickingArrayOperations);
   const pickingArrayFace = useUiStore((state) => state.pickingArrayFace);
   const pickingArrayPath = useUiStore((state) => state.pickingArrayPath);
-  const sketchSectionEnabled = useUiStore(
-    (state) => state.sketchSectionEnabledByModel[activeModelId] ?? true,
-  );
   const sketchConstraintIds = useUiStore((state) => state.sketchConstraintIds);
   const sketchFrozenEntityIds = useUiStore((state) => state.sketchFrozenEntityIds);
   const sketchProblemConstraintIds = useUiStore((state) => state.sketchProblemConstraintIds);
@@ -532,23 +770,31 @@ export function Viewport() {
   // Sections bring their own grips: the arrow slides the cut, the rings tilt the
   // plane. They are view state, so they live beside the operation handles rather
   // than among them.
+  /**
+   * The section whose grips are out. A section shows its frame and dot until the
+   * pointer comes to it, so the view stays clear of the grips of the others.
+   */
+  const [openSectionId, setOpenSectionId] = useState<string | null>(null);
+  /** The grip in hand: its section keeps its grips out until the grab ends. */
+  const grabbedHandleRef = useRef<string | null>(null);
   const sectionHandleList = useMemo(
     () =>
-      sectionEnabled && sectionHandlesVisible && !activeSketchId && !operationSelected
+      sectionHandlesVisible && !activeSketchId && !operationSelected
         ? sectionHandles({
             planes: sectionPlanes,
             meshes,
             offsetLabel: t('section.offset'),
             rotateLabel: t('section.rotate'),
+            expanded: openSectionId,
           })
         : [],
     [
-      sectionEnabled,
       sectionHandlesVisible,
       activeSketchId,
       operationSelected,
       sectionPlanes,
       meshes,
+      openSectionId,
       t,
     ],
   );
@@ -568,6 +814,7 @@ export function Viewport() {
         tooltip: handle.tooltip,
         ...(handle.kind ? { kind: handle.kind } : {}),
         ...(handle.axis ? { axis: handle.axis } : {}),
+        ...(handle.tone ? { tone: handle.tone } : {}),
         // Zero is a length of its own here: a grip that sits on its point.
         ...(handle.fixedLengthPx !== undefined ? { fixedLengthPx: handle.fixedLengthPx } : {}),
         ...(handle.shaft ? { shaft: handle.shaft } : {}),
@@ -575,6 +822,9 @@ export function Viewport() {
         ...(handle.guide !== undefined ? { guide: handle.guide } : {}),
         ...(handle.ring ? { ring: handle.ring } : {}),
         ...(handle.endGapPx !== undefined ? { endGapPx: handle.endGapPx } : {}),
+        ...(handle.keepDirection ? { keepDirection: true } : {}),
+        ...(handle.hitPx !== undefined ? { hitPx: handle.hitPx } : {}),
+        ...(handle.keepOpenPx !== undefined ? { keepOpenPx: handle.keepOpenPx } : {}),
         ...(handle.arc ? { arc: handle.arc } : {}),
         ...(handle.orbit ? { orbit: handle.orbit } : {}),
         // The grip of a path rides inside the route of the copies: without it
@@ -592,7 +842,7 @@ export function Viewport() {
       )
     : undefined;
   const sketchSection =
-    activeSketch && activeSketchReady && sketchSectionEnabled && sketchPlaneReady(activeSketch)
+    activeSketch && activeSketchReady && sketchPlaneReady(activeSketch)
       ? sketchSectionPlane(
           activeSketch,
           computeSketchFrame(
@@ -634,6 +884,15 @@ export function Viewport() {
     y: number;
     text: string;
   } | null>(null);
+
+  // A row that lit a face up takes that away with the menu it lived in.
+  useEffect(
+    () =>
+      useContextMenuStore.subscribe((state) => {
+        if (!state.menu) controllerRef.current?.setFacePeek(null);
+      }),
+    [],
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -734,6 +993,37 @@ export function Viewport() {
           return;
         }
         if (ui.pickingSketchPlane) {
+          if (pick?.kind === 'sketch-plane') {
+            const feature = activeModel(store.project).features.find(
+              (candidate): candidate is SketchFeature =>
+                candidate.id === ui.pickingSketchPlane && candidate.type === 'sketch',
+            );
+            if (!feature) return;
+            store.apply({
+              type: 'feature/replace',
+              feature: {
+                ...feature,
+                plane: {
+                  type: 'datum',
+                  plane: pick.plane,
+                  offset: 0,
+                  ...(feature.plane.type === 'face' && feature.plane.rotation
+                    ? { rotation: feature.plane.rotation }
+                    : {}),
+                },
+              },
+            });
+            const enterEdit = ui.sketchPlanePickThenEdit === feature.id;
+            // The plane a tool was waiting for is part of creating the sketch:
+            // leaving it empty still takes it off the timeline.
+            if (enterEdit) store.markFreshFeature(feature.id);
+            ui.setPickingSketchPlane(null);
+            if (enterEdit) {
+              useKernelStore.getState().clearFeatureError(feature.id);
+              ui.setActiveSketch(feature.id);
+            }
+            return;
+          }
           if (pick?.kind !== 'body-face') return;
           if (!pick.planar) {
             ui.showToast('errors.FACE_NOT_PLANAR', 'error');
@@ -765,6 +1055,7 @@ export function Viewport() {
             },
           });
           const enterEdit = ui.sketchPlanePickThenEdit === feature.id;
+          if (enterEdit) store.markFreshFeature(feature.id);
           ui.setPickingSketchPlane(null);
           if (enterEdit) {
             // A valid planar face replaces the previous invalid plane, so the
@@ -1043,14 +1334,21 @@ export function Viewport() {
             (item) => item.kind === 'body-face' && item.id === `${pick.bodyId}#${pick.faceId}`,
           )
         ) {
-          const faceItem = faceSketchMenuItem(pick, useKernelStore.getState().meshes, {
-            action: labels('sketch.createOnFace'),
-            name: labels('features.sketch'),
-          });
-          if (faceItem) {
-            showContextMenu({ clientX: x, clientY: y, preventDefault: () => undefined }, [
-              faceItem,
-            ]);
+          const faceItems = pick.planar
+            ? facePlaceMenuItems(
+                pick,
+                {
+                  sketch: labels('sketch.createOnFace'),
+                  sketchName: labels('features.sketch'),
+                  showSection: labels('section.showFromFace'),
+                  addSection: labels('section.addFromFace'),
+                  planeName: (index) => labels('section.plane', { index }),
+                },
+                (hovered) => controllerRef.current?.setFacePeek(hovered ? faceKeyOf(pick) : null),
+              )
+            : [];
+          if (faceItems.length > 0) {
+            showContextMenu({ clientX: x, clientY: y, preventDefault: () => undefined }, faceItems);
             return;
           }
         }
@@ -1107,6 +1405,27 @@ export function Viewport() {
               useDocumentStore.getState().select({ kind: 'feature', id: operation.id }),
           });
           items.push({ id: 'operation-separator', separator: true });
+        }
+        if (pick.kind === 'body-face' && pick.planar) {
+          // The face under the pointer is the subject of both rows, so a row
+          // under the pointer lights that face up: the menu covers the model.
+          const faceItems = facePlaceMenuItems(
+            pick,
+            {
+              sketch: labels('sketch.createOnFace'),
+              sketchName: labels('features.sketch'),
+              showSection: labels('section.showFromFace'),
+              addSection: labels('section.addFromFace'),
+              planeName: (index) => labels('section.plane', { index }),
+            },
+            (hovered) => controllerRef.current?.setFacePeek(hovered ? faceKeyOf(pick) : null),
+          );
+          items.push(...faceItems);
+          if (faceItems.length > 0) items.push({ id: 'face-separator', separator: true });
+        }
+        if ((pick.kind === 'body' || pick.kind === 'mesh') && pick.sectionPlaneId) {
+          // One row, the same shape as the list in the view menu.
+          items.push(...liveSectionRows(pick.sectionPlaneId, labels));
         }
         // The model is unlabelled in the picture, so the menu names the object
         // it is about; the pencil beside the name renames it in the tree.
@@ -1232,6 +1551,10 @@ export function Viewport() {
           shift: boolean;
           move?: Vec3;
         }) => {
+          // A grab keeps the grips it belongs to on screen: the pointer is busy
+          // with the grab, so its hover stops speaking for them.
+          grabbedHandleRef.current =
+            event.phase === 'start' || event.phase === 'move' ? event.id : null;
           if (event.phase === 'start') {
             const handle = handlesRef.current.find((candidate) => candidate.id === event.id);
             if (!handle) return;
@@ -1264,8 +1587,21 @@ export function Viewport() {
           quickDragRef.current = null;
           setQuickChip(null);
         },
-        onHandleHover: (event) =>
-          setHandleHover(event ? { x: event.x, y: event.y, text: event.text } : null),
+        onHandleHover: (event) => {
+          setHandleHover(event ? { x: event.x, y: event.y, text: event.text } : null);
+          if (grabbedHandleRef.current !== null) return;
+          setOpenSectionId(sectionOfHandle(event?.id)?.planeId ?? null);
+        },
+        // The grips of a section belong to it, so their menu is its row.
+        onHandleContextMenu: (id, x, y) => {
+          const section = sectionOfHandle(id);
+          if (!section) return;
+          const items = liveSectionRows(section.planeId, translationRef.current, {
+            separator: false,
+          });
+          if (items.length === 0) return;
+          showContextMenu({ clientX: x, clientY: y, preventDefault: () => undefined }, items);
+        },
         // The geometry under the pointer names the operation that made it, but
         // only while operations are being picked: the tip answers what a click
         // there would take, which is the question the picking mode asks.
@@ -1288,10 +1624,85 @@ export function Viewport() {
     controller.setTheme(useThemeStore.getState().theme);
     // The view settings outlive the controller, so the scene starts with them.
     controller.setViewElements(useUiStore.getState().viewElements);
+    controller.setSketchPlanePicking(useUiStore.getState().pickingSketchPlane !== null);
 
     // The nav cube menu both drives the view and chooses how the pointer drives
     // it. It is rebuilt on every opening and after a change, so the ticks follow
     // the scheme the camera is actually using.
+    const sectionMenuItems = (): ContextMenuItem[] => {
+      const labels = translationRef.current;
+      const ui = useUiStore.getState();
+      const model = activeModel(useDocumentStore.getState().project);
+      const handles = ui.sectionHandlesVisibleByModel[model.id] ?? true;
+      const refresh = () => useContextMenuStore.getState().updateItems(navMenuItems());
+      const updatePlane = (id: string, patch: Partial<SectionPlane>) => {
+        const current = activeModel(useDocumentStore.getState().project).view.sectionPlanes;
+        useDocumentStore.getState().setSectionPlanes(
+          current.map((plane) => (plane.id === id ? { ...plane, ...patch } : plane)),
+        );
+        refresh();
+      };
+      const removePlane = (id: string) => {
+        const current = activeModel(useDocumentStore.getState().project).view.sectionPlanes;
+        useDocumentStore.getState().setSectionPlanes(
+          current.filter((plane) => plane.id !== id),
+        );
+        refresh();
+      };
+      const addPlane = () => {
+        const current = activeModel(useDocumentStore.getState().project).view.sectionPlanes;
+        // A section starts on a coordinate plane — the one looking along Y — and
+        // is turned and slid into place by its own grips afterwards.
+        useDocumentStore.getState().setSectionPlanes([
+          ...current,
+          {
+            id: createId('section'),
+            name: labels('section.plane', { index: current.length + 1 }),
+            origin: [0, 0, 0],
+            normal: [0, 1, 0],
+            offset: 0,
+            visible: true,
+          },
+        ]);
+        refresh();
+      };
+      return [
+        {
+          id: 'section-handles',
+          label: labels('section.controls'),
+          checked: handles,
+          keepOpen: true,
+          onSelect: () => {
+            useUiStore.getState().setSectionHandlesVisible(model.id, !handles);
+            refresh();
+          },
+        },
+        { id: 'section-list-separator', separator: true },
+        ...(model.view.sectionPlanes.length === 0
+          ? ([{ id: 'section-empty', heading: labels('section.empty') }] satisfies ContextMenuItem[])
+          : model.view.sectionPlanes.map((plane) =>
+              sectionRowItem(
+                plane,
+                { invert: labels('section.invert'), remove: labels('section.remove') },
+                {
+                  // Clicking the row is the on/off switch of its plane.
+                  onToggle: () => updatePlane(plane.id, { visible: !plane.visible }),
+                  onInvert: () => updatePlane(plane.id, { inverted: !plane.inverted }),
+                  onRemove: () => removePlane(plane.id),
+                },
+              ),
+            )),
+        // Adding comes last: the list is what the menu is usually opened for.
+        { id: 'section-add-separator', separator: true },
+        {
+          id: 'section-add',
+          label: labels('section.add'),
+          icon: <Plus size={14} />,
+          onSelect: addPlane,
+        },
+      ];
+    };
+
     const navMenuItems = (): ContextMenuItem[] => {
       const labels = translationRef.current;
       const scheme = cameraScheme(useUiStore.getState().cameraScheme);
@@ -1427,6 +1838,14 @@ export function Viewport() {
               useContextMenuStore.getState().updateItems(navMenuItems());
             },
           })),
+        },
+        {
+          id: 'sections',
+          label: labels('section.title'),
+          icon: <Opacity size={14} />,
+          // The section planner kept short: what to show, and which planes exist.
+          // A pose belongs to the 3D handle, not to this list.
+          submenu: sectionMenuItems(),
         },
         { id: 'views-separator', separator: true },
         ...(['front', 'back', 'left', 'right', 'top', 'bottom'] as const).map((view) => {
@@ -1887,6 +2306,12 @@ export function Viewport() {
     navCubeRef.current?.setTheme(theme);
   }, [theme]);
 
+  // A sketch waiting for its plane offers the three datum squares; once the
+  // plane is set (or the pick is cancelled) they go away.
+  useEffect(() => {
+    controllerRef.current?.setSketchPlanePicking(pickingSketchPlane !== null);
+  }, [pickingSketchPlane]);
+
   useEffect(() => {
     // A plane bound to a face follows the current tessellation, so the sections
     // are resolved against the rebuilt meshes; a plane still waiting for its
@@ -1899,8 +2324,8 @@ export function Viewport() {
     // Projecting aims at the whole model, so the sketch's own section plane
     // stops cutting it: a clipped face cannot be clicked.
     const planes = sketchSection && !sketchProjecting ? [sketchSection, ...resolved] : resolved;
-    controllerRef.current?.setSection(sectionEnabled ? planes : []);
-  }, [sketchSectionKey, sectionEnabled, sectionPlanes, meshes, sketchProjecting]);
+    controllerRef.current?.setSection(planes);
+  }, [sketchSectionKey, sectionPlanes, meshes, sketchProjecting]);
 
   useEffect(() => {
     const ids = activeFeatureIds(project);
@@ -1931,7 +2356,8 @@ export function Viewport() {
                 featureErrors[feature.id] === 'EXPRESSION_ERROR')) &&
             (feature.id !== activeSketchId || activeSketchReady) &&
             (objectVisible(project, sketchObjectId(feature.id)) ||
-              feature.id === activeSketchId)) ||
+              feature.id === activeSketchId ||
+              feature.id === selectedSketchId)) ||
           insertedSketches.includes(feature),
       )
       .map((feature) => {
@@ -2003,6 +2429,10 @@ export function Viewport() {
           ],
           hoverIds: feature.id === activeSketchId ? sketchHoverIds : [],
           active: feature.id === activeSketchId,
+          // A selected sketch the user hid is drawn back as a translucent
+          // reveal, so the selection has something to point at.
+          ghost:
+            feature.id !== activeSketchId && !objectVisible(project, sketchObjectId(feature.id)),
           // A projection takes the state before this sketch, so the sketch
           // itself is greyed while the tool runs: it cannot be picked.
           greyed: sketchProjecting && feature.id === activeSketchId,

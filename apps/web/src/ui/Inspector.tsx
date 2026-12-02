@@ -38,7 +38,6 @@ import {
   ArrowRight,
   ArrowRightFromLine,
   ArrowRightToLine,
-  ArrowUp,
   ArrowUpDown,
   ArrowsUpFromLine,
   Box,
@@ -109,6 +108,7 @@ import { instanceSketchObject } from '../component/instances';
 import { ComponentInstanceSection } from './ComponentInstanceSection';
 import { ComponentParametersSection } from './ComponentParametersSection';
 import { ComponentPresetsSection } from './ComponentPresetsSection';
+import { SuperObjectUsage } from './SuperObjectUsage';
 import { TransformSection } from './TransformSection';
 import { VariablesSection } from './VariablesSection';
 import {
@@ -331,7 +331,7 @@ function toBodyModeOf(offset: ParamValue | undefined, kind: 'first' | 'last'): E
 }
 
 const EXTRUDE_SECOND_ENDS = [
-  { id: 'blind' as const, label: 'extrude.end_blind', icon: <ArrowUp size={12} /> },
+  { id: 'blind' as const, label: 'extrude.end_blind', icon: <ArrowsUpFromLine size={12} /> },
   {
     id: 'through-all' as const,
     label: 'extrude.end_through_all',
@@ -548,7 +548,7 @@ function SketchRotationFields({
             <ParamField
               key={axis}
               axis={axis}
-              label={t('sketch.rotationAxis', { axis })}
+              label={t('sketch.rotationAround', { axis })}
               suffix="°"
               allowNegative
               value={rotation[index]!}
@@ -870,7 +870,13 @@ export function Inspector({
   useEffect(() => {
     if (!pickingSketchPlane) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPickingSketchPlane(null);
+      if (event.key !== 'Escape') return;
+      // Escape on a sketch that was just created for its plane takes the sketch
+      // back: it never got a plane and never opened its editor.
+      if (useUiStore.getState().sketchPlanePickThenEdit) {
+        useDocumentStore.getState().endFeatureEdit();
+      }
+      setPickingSketchPlane(null);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -1792,7 +1798,7 @@ export function Inspector({
               <PanelSection title={t('sketch.placement')}>
                 <div className="section-stack">
                   <div className="sketch-plane-row">
-                    <Segmented ariaLabel={t('sketch.plane')}>
+                    <Segmented key={`sketch.plane-${feature.id}`} ariaLabel={t('sketch.plane')}>
                       {(['XY', 'XZ', 'YZ'] as const).map((plane) => (
                         <SegmentedTab
                           key={plane}
@@ -1917,7 +1923,7 @@ export function Inspector({
             {feature.type === 'extrude' && (
               <>
                 <PanelSection title={t('extrude.operation')}>
-                  <Segmented ariaLabel={t('extrude.operation')}>
+                  <Segmented key={`extrude.operation-${feature.id}`} ariaLabel={t('extrude.operation')}>
                     {EXTRUDE_OPS.map((op) => (
                       <SegmentedTab
                         key={op.id}
@@ -1932,7 +1938,7 @@ export function Inspector({
 
                 <PanelSection title={t('extrude.method')}>
                   <div className="section-stack">
-                    <Segmented ariaLabel={t('extrude.method')}>
+                    <Segmented key={`extrude.method-${feature.id}`} ariaLabel={t('extrude.method')}>
                       {EXTRUDE_EXTENTS.filter(
                         (extent) => extent.id !== 'through-all' || throughAllAllowed(feature.op),
                       ).map((extent) => (
@@ -1965,7 +1971,7 @@ export function Inspector({
                       <>
                         <div className="control-group">
                           <span className="field-label">{t('extrude.axis')}</span>
-                          <Segmented ariaLabel={t('extrude.revolveAxis')}>
+                          <Segmented key={`extrude.revolveAxis-${feature.id}`} ariaLabel={t('extrude.revolveAxis')}>
                             {(['x', 'y', 'z'] as const).map((axis) => (
                               <SegmentedTab
                                 key={axis}
@@ -2105,7 +2111,7 @@ export function Inspector({
                           to the tabs for aiming it at a body on the other side
                           of the profile. */}
                       <div className="dimension-row extrude-target-row">
-                        <Segmented ariaLabel={t('extrude.toBody')}>
+                        <Segmented key={`extrude.toBody-${feature.id}`} ariaLabel={t('extrude.toBody')}>
                           {EXTRUDE_TO_BODY_KINDS.map((kind) => (
                             <SegmentedTab
                               key={kind.id}
@@ -2134,7 +2140,7 @@ export function Inspector({
 
                     <PanelSection title={t('extrude.toBodyMode')}>
                       <div className="section-stack">
-                        <Segmented ariaLabel={t('extrude.toBodyMode')}>
+                        <Segmented key={`extrude.toBodyMode-${feature.id}`} ariaLabel={t('extrude.toBodyMode')}>
                           {EXTRUDE_TO_BODY_MODES.map((mode) => (
                             <SegmentedTab
                               key={mode.id}
@@ -2202,7 +2208,7 @@ export function Inspector({
                   >
                     {feature.secondDirection && (
                       <div className="section-stack">
-                        <Segmented ariaLabel={t('extrude.secondEnd')}>
+                        <Segmented key={`extrude.secondEnd-${feature.id}`} ariaLabel={t('extrude.secondEnd')}>
                           {EXTRUDE_SECOND_ENDS.filter(
                             (end) => end.id !== 'through-all' || throughAllAllowed(feature.op),
                           ).map((end) => (
@@ -2221,25 +2227,28 @@ export function Inspector({
                           ))}
                         </Segmented>
                         {feature.secondDirection.end !== 'through-all' && (
-                          <div className="dimension-row">
-                            <ParamField
-                              axis="↓"
-                              label={t('extrude.distance')}
-                              suffix="mm"
-                              value={feature.secondDirection?.distance ?? 0}
-                              resolved={
-                                resolvedFeature?.type === 'extrude'
-                                  ? resolvedFeature.secondDirection?.distance
-                                  : undefined
-                              }
-                              error={paramError(feature.id, 'secondDirection.distance')}
-                              onCommit={(value) =>
-                                setExtrudeSecondDirection(feature.id, {
-                                  end: feature.secondDirection?.end ?? 'blind',
-                                  distance: value,
-                                })
-                              }
-                            />
+                          <div className="control-group">
+                            <span className="field-label">{t('extrude.distance')}</span>
+                            <div className="dimension-row">
+                              <ParamField
+                                axis="↓"
+                                label={t('extrude.distance')}
+                                suffix="mm"
+                                value={feature.secondDirection?.distance ?? 0}
+                                resolved={
+                                  resolvedFeature?.type === 'extrude'
+                                    ? resolvedFeature.secondDirection?.distance
+                                    : undefined
+                                }
+                                error={paramError(feature.id, 'secondDirection.distance')}
+                                onCommit={(value) =>
+                                  setExtrudeSecondDirection(feature.id, {
+                                    end: feature.secondDirection?.end ?? 'blind',
+                                    distance: value,
+                                  })
+                                }
+                              />
+                            </div>
                           </div>
                         )}
                       </div>
@@ -2333,7 +2342,7 @@ export function Inspector({
             {treatmentFeature && (
               <>
                 <PanelSection title={t('edgeTreatment.kind')}>
-                  <Segmented ariaLabel={t('edgeTreatment.kind')}>
+                  <Segmented key={`edgeTreatment.kind-${feature.id}`} ariaLabel={t('edgeTreatment.kind')}>
                     <SegmentedTab
                       label={t('edgeTreatment.fillet')}
                       icon={<FilletIcon />}
@@ -2395,7 +2404,7 @@ export function Inspector({
             {shellFeature && (
               <>
                 <PanelSection title={t('shell.direction')}>
-                  <Segmented ariaLabel={t('shell.direction')}>
+                  <Segmented key={`shell.direction-${feature.id}`} ariaLabel={t('shell.direction')}>
                     <SegmentedTab
                       label={t('shell.cavity')}
                       icon={<Box size={12} />}
@@ -2488,7 +2497,7 @@ export function Inspector({
             {booleanFeature && (
               <>
                 <PanelSection title={t('boolean.operation')}>
-                  <Segmented ariaLabel={t('boolean.operation')}>
+                  <Segmented key={`boolean.operation-${feature.id}`} ariaLabel={t('boolean.operation')}>
                     {BOOLEAN_OPS.map((op) => (
                       <SegmentedTab
                         key={op.id}
@@ -2624,6 +2633,7 @@ export function Inspector({
               </>
             )}
             <VariablesSection modelId={project.id} />
+            <SuperObjectUsage project={documentProject} />
           </>
         )}
 
